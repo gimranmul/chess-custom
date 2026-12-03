@@ -506,7 +506,16 @@ const int BTN_Y = 15;
 const int BTN_H = 40;
 const UINT_PTR BOT_TIMER_ID = 1;
 
-enum Screen { SCREEN_MODE, SCREEN_BOTSETUP, SCREEN_EDITOR, SCREEN_GAME };
+enum Screen { SCREEN_MODE, SCREEN_BOTSETUP, SCREEN_EDITOR, SCREEN_GAME, SCREEN_SETTINGS };
+
+bool g_fullscreen = false;  // полноэкранный режим включён
+
+// Разрешения экрана, которые поддерживает монитор (заполняются при запуске).
+struct ResOption { int w, h; };
+std::vector<ResOption> g_resolutions;
+DEVMODEW g_origMode{};        // разрешение экрана до наших изменений
+bool g_modeChanged = false;   // мы поменяли разрешение экрана
+int g_selW = 0, g_selH = 0;   // выбранное разрешение (для подсветки в настройках)
 
 const wchar_t* LEVEL_NAMES[3] = {L"Лёгкий", L"Средний", L"Трудный"};
 
@@ -565,7 +574,14 @@ int g_palSel = 0;             // выбранная фигура в палитр
 wstring g_editMsg;
 
 // ---------- Кнопки ----------
-RECT modeButton(int i) { return RECT{140, 200 + i * 90, 540, 260 + i * 90}; }  // 0 бот, 1 вдвоём, 2 кастом
+RECT modeButton(int i) { return RECT{140, 200 + i * 90, 540, 260 + i * 90}; }  // 0 бот, 1 вдвоём, 2 кастом, 3 настройки
+// Кнопки разрешений: две колонки, до 4 строк.
+RECT settingsResButton(int i) {
+    int col = i % 2, row = i / 2;
+    return RECT{60 + col * 300, 220 + row * 60, 320 + col * 300, 270 + row * 60};
+}
+RECT settingsFullButton() { return RECT{140, 490, 540, 550}; }
+RECT settingsBackButton() { return RECT{140, 580, 540, 640}; }
 
 RECT menuLevelButton(int i) {
     int x = 40 + i * 210;
@@ -1065,6 +1081,26 @@ void paintMode(HDC hdc, const Fonts& f) {
     drawButton(hdc, modeButton(0), L"С ботом", false, f.button);
     drawButton(hdc, modeButton(1), L"Вдвоём (на одном устройстве)", false, f.button);
     drawButton(hdc, modeButton(2), L"Кастомный режим", false, f.button);
+    drawButton(hdc, modeButton(3), L"Настройки", false, f.button);
+}
+
+void paintSettings(HDC hdc, const Fonts& f) {
+    const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+    RECT title{0, 60, CLIENT_W, 150};
+    drawText(hdc, title, L"НАСТРОЙКИ", f.title, RGB(240, 217, 181), center);
+
+    RECT label{0, 170, CLIENT_W, 210};
+    drawText(hdc, label, L"Разрешение экрана", f.label, RGB(220, 215, 205), center);
+    for (size_t i = 0; i < g_resolutions.size(); i++) {
+        wchar_t text[32];
+        wsprintfW(text, L"%d x %d", g_resolutions[i].w, g_resolutions[i].h);
+        bool sel = g_modeChanged && g_resolutions[i].w == g_selW && g_resolutions[i].h == g_selH;
+        drawButton(hdc, settingsResButton(static_cast<int>(i)), text, sel, f.button);
+    }
+
+    drawButton(hdc, settingsFullButton(),
+               g_fullscreen ? L"Выйти из полноэкранного" : L"Полноэкранный режим", false, f.button);
+    drawButton(hdc, settingsBackButton(), L"Назад", false, f.button);
 }
 
 void paintBotSetup(HDC hdc, const Fonts& f) {
@@ -1216,6 +1252,7 @@ void paint(HDC hdc, int w, int h) {
         case SCREEN_BOTSETUP: paintBotSetup(hdc, f); break;
         case SCREEN_EDITOR:   paintEditor(hdc, f); break;
         case SCREEN_GAME:     paintGame(hdc, f); break;
+        case SCREEN_SETTINGS: paintSettings(hdc, f); break;
     }
 
     DeleteObject(f.button);
@@ -1242,6 +1279,8 @@ void clickMode(HWND hwnd, POINT pt) {
         startGame(hwnd);
     } else if (hit(modeButton(2), pt)) {  // кастомный режим
         g_screen = SCREEN_EDITOR;
+    } else if (hit(modeButton(3), pt)) {  // настройки
+        g_screen = SCREEN_SETTINGS;
     }
 }
 
@@ -1307,9 +1346,9 @@ void handlePromoClick(HWND hwnd, POINT pt) {
 
 // Полноэкранный режим. Вся картинка рисуется в логических координатах 680x780,
 // а при растягивании окна масштабируется (с сохранением пропорций и полями по краям).
-bool g_fullscreen = false;
 RECT g_windowedRect{};
-const DWORD WINDOWED_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+// Обычное окно: можно растягивать за края и разворачивать кнопкой в углу.
+const DWORD WINDOWED_STYLE = WS_OVERLAPPEDWINDOW;
 
 struct View {
     int offX, offY;  // где начинается логическая область в клиентской области окна
@@ -1337,29 +1376,100 @@ bool toLogical(HWND hwnd, int x, int y, POINT& out) {
     return true;
 }
 
-void toggleFullscreen(HWND hwnd) {
+// Полноэкранный режим: окно без рамки на весь монитор.
+void goFullscreen(HWND hwnd) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
     if (!g_fullscreen) {
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
         GetWindowRect(hwnd, &g_windowedRect);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP);
-        SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
-                     mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top,
-                     SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        // Меняем только рамку окна, флаг WS_VISIBLE сохраняем, иначе окно перестаёт перерисовываться.
+        LONG_PTR cur = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (cur & ~static_cast<LONG_PTR>(WINDOWED_STYLE)) | WS_POPUP);
         g_fullscreen = true;
-    } else {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WINDOWED_STYLE);
-        SetWindowPos(hwnd, nullptr, g_windowedRect.left, g_windowedRect.top,
-                     g_windowedRect.right - g_windowedRect.left,
-                     g_windowedRect.bottom - g_windowedRect.top,
-                     SWP_FRAMECHANGED | SWP_NOZORDER);
-        g_fullscreen = false;
     }
-    InvalidateRect(hwnd, nullptr, FALSE);
+    SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                 mi.rcMonitor.right - mi.rcMonitor.left,
+                 mi.rcMonitor.bottom - mi.rcMonitor.top,
+                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
 }
 
+// Возвращает прежнее разрешение экрана, если мы его меняли.
+void restoreDisplayMode() {
+    if (g_modeChanged) {
+        ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
+        g_modeChanged = false;
+    }
+}
+
+void leaveFullscreen(HWND hwnd) {
+    restoreDisplayMode();
+    LONG_PTR cur = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, (cur & ~static_cast<LONG_PTR>(WS_POPUP)) | WINDOWED_STYLE);
+    SetWindowPos(hwnd, nullptr, g_windowedRect.left, g_windowedRect.top,
+                 g_windowedRect.right - g_windowedRect.left,
+                 g_windowedRect.bottom - g_windowedRect.top,
+                 SWP_FRAMECHANGED | SWP_NOZORDER);
+    g_fullscreen = false;
+}
+
+void toggleFullscreen(HWND hwnd) {
+    if (g_fullscreen) leaveFullscreen(hwnd);
+    else goFullscreen(hwnd);
+    // Сразу перерисовать окно в новом размере, не дожидаясь очереди сообщений.
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME);
+}
+
+// Меняет разрешение экрана и переходит в полноэкранный режим.
+void setDisplayResolution(HWND hwnd, int w, int h) {
+    if (!g_modeChanged) {
+        g_origMode = DEVMODEW{};
+        g_origMode.dmSize = sizeof(DEVMODEW);
+        EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &g_origMode);
+    }
+    DEVMODEW dm = g_origMode;
+    dm.dmPelsWidth = w;
+    dm.dmPelsHeight = h;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    if (ChangeDisplaySettingsExW(nullptr, &dm, nullptr, CDS_FULLSCREEN, nullptr) != DISP_CHANGE_SUCCESSFUL) {
+        MessageBoxW(hwnd, L"Монитор не поддерживает это разрешение.", L"Шахматы", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    g_modeChanged = true;
+    g_selW = w;
+    g_selH = h;
+    goFullscreen(hwnd);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME);
+}
+
+// Список разрешений: из режимов монитора, 32 бита на пиксель, без повторов, от большего к меньшему.
+void loadResolutions() {
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    std::vector<ResOption> found;
+    for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &dm); i++) {
+        if (dm.dmBitsPerPel < 32 || dm.dmPelsWidth < 800) continue;
+        int w = static_cast<int>(dm.dmPelsWidth), h = static_cast<int>(dm.dmPelsHeight);
+        bool dup = false;
+        for (const ResOption& r : found)
+            if (r.w == w && r.h == h) dup = true;
+        if (!dup) found.push_back(ResOption{w, h});
+    }
+    std::sort(found.begin(), found.end(),
+              [](const ResOption& a, const ResOption& b) { return a.w * a.h > b.w * b.h; });
+    if (found.size() > 8) found.resize(8);
+    g_resolutions = found;
+}
+
+// Клик на экране настроек.
+void clickSettings(HWND hwnd, POINT pt) {
+    for (size_t i = 0; i < g_resolutions.size(); i++) {
+        if (hit(settingsResButton(static_cast<int>(i)), pt))
+            setDisplayResolution(hwnd, g_resolutions[i].w, g_resolutions[i].h);
+    }
+    if (hit(settingsFullButton(), pt)) toggleFullscreen(hwnd);
+    if (hit(settingsBackButton(), pt)) g_screen = SCREEN_MODE;
+}
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_PAINT: {
@@ -1369,23 +1479,27 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc;
             GetClientRect(hwnd, &rc);
             int w = rc.right, h = rc.bottom;
+            // 1) Рисуем поле в логическом размере 680x780.
             HDC mem = CreateCompatibleDC(hdc);
-            HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+            HBITMAP bmp = CreateCompatibleBitmap(hdc, CLIENT_W, CLIENT_H);
             HGDIOBJ oldBmp = SelectObject(mem, bmp);
-            fillRect(mem, RECT{0, 0, w, h}, RGB(0, 0, 0));  // чёрные поля по краям
-            View v = currentView(w, h);
-            SetMapMode(mem, MM_ANISOTROPIC);
-            SetWindowExtEx(mem, CLIENT_W, CLIENT_H, nullptr);
-            SetViewportExtEx(mem, v.dw, v.dh, nullptr);
-            SetViewportOrgEx(mem, v.offX, v.offY, nullptr);
             paint(mem, CLIENT_W, CLIENT_H);
-            BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+            // 2) Растягиваем на окно с сохранением пропорций, по краям чёрные поля.
+            View v = currentView(w, h);
+            fillRect(hdc, RECT{0, 0, w, h}, RGB(0, 0, 0));
+            SetStretchBltMode(hdc, HALFTONE);
+            SetBrushOrgEx(hdc, 0, 0, nullptr);
+            StretchBlt(hdc, v.offX, v.offY, v.dw, v.dh, mem, 0, 0, CLIENT_W, CLIENT_H, SRCCOPY);
             SelectObject(mem, oldBmp);
             DeleteObject(bmp);
             DeleteDC(mem);
             EndPaint(hwnd, &ps);
             return 0;
         }
+        case WM_SIZE:
+            // Окно изменило размер (растянули или развернули) - перерисовать поле.
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
         case WM_KEYDOWN:
             if (wp == VK_F11) {
                 toggleFullscreen(hwnd);
@@ -1416,6 +1530,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 case SCREEN_EDITOR:
                     clickEditor(hwnd, pt, x, y);
+                    break;
+                case SCREEN_SETTINGS:
+                    clickSettings(hwnd, pt);
                     break;
                 case SCREEN_GAME:
                     if (g_promoPending) {
@@ -1454,6 +1571,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_DESTROY:
+            restoreDisplayMode();  // вернуть разрешение экрана при выходе
             PostQuitMessage(0);
             return 0;
     }
@@ -1461,6 +1579,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
+    // Без этого Windows растягивает окно на экранах с масштабом 125%/150%, и полноэкранный режим
+    // выглядит неправильно. С этой строкой размеры окна и экрана считаются в настоящих пикселях.
+    SetProcessDPIAware();
+    loadResolutions();
+
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
@@ -1468,8 +1591,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
     if (!RegisterClassW(&wc)) return 0;
 
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = {0, 0, CLIENT_W, CLIENT_H};
+    DWORD style = WINDOWED_STYLE;
+    // Размер окна умножаем на масштаб экрана, чтобы на 125%/150% оно выглядело как обычно.
+    HDC screenDc = GetDC(nullptr);
+    int dpi = GetDeviceCaps(screenDc, LOGPIXELSX);
+    ReleaseDC(nullptr, screenDc);
+    RECT rc = {0, 0, CLIENT_W * dpi / 96, CLIENT_H * dpi / 96};
     AdjustWindowRect(&rc, style, FALSE);
     HWND hwnd = CreateWindowW(L"ChessWindowClass", L"Шахматы", style,
                               CW_USEDEFAULT, CW_USEDEFAULT,
