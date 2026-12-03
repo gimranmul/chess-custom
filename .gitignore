@@ -1,3 +1,9 @@
 *.exe
 *.o
 *.obj
+
+# Android
+android/build/
+android/.gradle/
+android/local.properties
+*.apk
