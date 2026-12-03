@@ -1305,6 +1305,61 @@ void handlePromoClick(HWND hwnd, POINT pt) {
     g_promoMoves.clear();
 }
 
+// Полноэкранный режим. Вся картинка рисуется в логических координатах 680x780,
+// а при растягивании окна масштабируется (с сохранением пропорций и полями по краям).
+bool g_fullscreen = false;
+RECT g_windowedRect{};
+const DWORD WINDOWED_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+struct View {
+    int offX, offY;  // где начинается логическая область в клиентской области окна
+    int dw, dh;      // её размер в пикселях
+};
+
+View currentView(int w, int h) {
+    // Масштаб подбираем так, чтобы поле целиком влезло в окно.
+    int dw = w, dh = h;
+    if (w * CLIENT_H > h * CLIENT_W) dw = h * CLIENT_W / CLIENT_H;
+    else dh = w * CLIENT_H / CLIENT_W;
+    return View{(w - dw) / 2, (h - dh) / 2, dw, dh};
+}
+
+// Переводит координаты клика из окна в логические координаты поля.
+// Возвращает false, если клик пришёлся на чёрную полосу по краям.
+bool toLogical(HWND hwnd, int x, int y, POINT& out) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    View v = currentView(rc.right, rc.bottom);
+    int lx = x - v.offX, ly = y - v.offY;
+    if (lx < 0 || ly < 0 || lx >= v.dw || ly >= v.dh) return false;
+    out.x = lx * CLIENT_W / v.dw;
+    out.y = ly * CLIENT_H / v.dh;
+    return true;
+}
+
+void toggleFullscreen(HWND hwnd) {
+    if (!g_fullscreen) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+        GetWindowRect(hwnd, &g_windowedRect);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP);
+        SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        g_fullscreen = true;
+    } else {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WINDOWED_STYLE);
+        SetWindowPos(hwnd, nullptr, g_windowedRect.left, g_windowedRect.top,
+                     g_windowedRect.right - g_windowedRect.left,
+                     g_windowedRect.bottom - g_windowedRect.top,
+                     SWP_FRAMECHANGED | SWP_NOZORDER);
+        g_fullscreen = false;
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_PAINT: {
@@ -1317,7 +1372,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC mem = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
             HGDIOBJ oldBmp = SelectObject(mem, bmp);
-            paint(mem, w, h);
+            fillRect(mem, RECT{0, 0, w, h}, RGB(0, 0, 0));  // чёрные поля по краям
+            View v = currentView(w, h);
+            SetMapMode(mem, MM_ANISOTROPIC);
+            SetWindowExtEx(mem, CLIENT_W, CLIENT_H, nullptr);
+            SetViewportExtEx(mem, v.dw, v.dh, nullptr);
+            SetViewportOrgEx(mem, v.offX, v.offY, nullptr);
+            paint(mem, CLIENT_W, CLIENT_H);
             BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
             SelectObject(mem, oldBmp);
             DeleteObject(bmp);
@@ -1325,10 +1386,26 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             EndPaint(hwnd, &ps);
             return 0;
         }
+        case WM_KEYDOWN:
+            if (wp == VK_F11) {
+                toggleFullscreen(hwnd);
+            } else if (wp == VK_ESCAPE && g_fullscreen) {
+                toggleFullscreen(hwnd);
+            }
+            return 0;
+        case WM_SYSKEYDOWN:
+            if (wp == VK_RETURN) {  // Alt+Enter
+                toggleFullscreen(hwnd);
+                return 0;
+            }
+            break;
         case WM_LBUTTONDOWN: {
-            int x = static_cast<short>(LOWORD(lp));
-            int y = static_cast<short>(HIWORD(lp));
-            POINT pt{x, y};
+            POINT pt{};
+            if (!toLogical(hwnd, static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)), pt)) {
+                return 0;  // клик по чёрной полосе
+            }
+            int x = pt.x;
+            int y = pt.y;
 
             switch (g_screen) {
                 case SCREEN_MODE:
