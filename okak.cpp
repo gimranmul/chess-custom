@@ -1473,26 +1473,34 @@ void clickSettings(HWND hwnd, POINT pt) {
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_PAINT: {
-            // Рисуем в памяти и копируем на экран, чтобы не мерцало.
+            // Весь кадр собираем в памяти (размер окна), на экран копируем один раз.
+            // Так не появляется промежуточный чёрный кадр и не мерцает.
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
             int w = rc.right, h = rc.bottom;
-            // 1) Рисуем поле в логическом размере 680x780.
+            HDC frame = CreateCompatibleDC(hdc);
+            HBITMAP frameBmp = CreateCompatibleBitmap(hdc, w, h);
+            HGDIOBJ oldFrame = SelectObject(frame, frameBmp);
+            fillRect(frame, RECT{0, 0, w, h}, RGB(0, 0, 0));
+            // Поле в логическом размере 680x780 растягиваем с сохранением пропорций.
             HDC mem = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, CLIENT_W, CLIENT_H);
             HGDIOBJ oldBmp = SelectObject(mem, bmp);
             paint(mem, CLIENT_W, CLIENT_H);
-            // 2) Растягиваем на окно с сохранением пропорций, по краям чёрные поля.
             View v = currentView(w, h);
-            fillRect(hdc, RECT{0, 0, w, h}, RGB(0, 0, 0));
-            SetStretchBltMode(hdc, HALFTONE);
-            SetBrushOrgEx(hdc, 0, 0, nullptr);
-            StretchBlt(hdc, v.offX, v.offY, v.dw, v.dh, mem, 0, 0, CLIENT_W, CLIENT_H, SRCCOPY);
+            SetStretchBltMode(frame, HALFTONE);
+            SetBrushOrgEx(frame, 0, 0, nullptr);
+            StretchBlt(frame, v.offX, v.offY, v.dw, v.dh, mem, 0, 0, CLIENT_W, CLIENT_H, SRCCOPY);
             SelectObject(mem, oldBmp);
             DeleteObject(bmp);
             DeleteDC(mem);
+            // Один раз копируем готовый кадр на экран.
+            BitBlt(hdc, 0, 0, w, h, frame, 0, 0, SRCCOPY);
+            SelectObject(frame, oldFrame);
+            DeleteObject(frameBmp);
+            DeleteDC(frame);
             EndPaint(hwnd, &ps);
             return 0;
         }
