@@ -6,39 +6,48 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 // Экраны и вся логика интерфейса: перенос okak.cpp (Windows) на Android.
-// Рисуем в логических координатах 680x780 и масштабируем под экран (поля по краям чёрные).
+// Рисуем в логических координатах 680x1000 и масштабируем под экран (фон - шашечный).
 
 private const val LW = 680          // логическая ширина
-private const val LH = 780          // логическая высота
+private const val LH = 1000         // логическая высота (внизу - столы взятых фигур)
 private const val CELL = 80         // клетка игровой доски
 private const val BOARD_X = 20
 private const val BOARD_Y = 70
 private const val ECELL = 60        // клетка редактора
 private const val EDIT_X = 20
 private const val EDIT_Y = 70
-private const val BOT_DELAY_AFTER_HUMAN = 150L
-private const val BOT_DELAY_FIRST = 300L
+private const val BOT_DELAY_MS = 500L  // бот ходит не раньше чем через полсекунды (как в C++)
+private const val PAL_VISIBLE = 12     // сколько строк палитры видно сразу
+private const val PAL_ROW = 40         // высота строки палитры
+private const val PAL_TOP = 70
 
 private enum class Screen { MODE, BOTSETUP, EDITOR, GAME }
 private enum class Align { LEFT, CENTER }
 
 private val LEVEL_NAMES = arrayOf("Лёгкий", "Средний", "Трудный")
 
-// Палитра редактора: 11 фигур каждого цвета и ластик ('.').
-private val PALETTE = charArrayOf('K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J',
-                                  'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', '.')
+// Палитра редактора: фигуры обеих сторон и ластик ('.').
+private val PALETTE = charArrayOf('K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J', 'H', 'M', 'Y', 'W',
+                                  'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', 'h', 'm', 'y', 'w', '.')
 private val PALETTE_NAMES = arrayOf(
     "Белый король", "Белый ферзь", "Белая ладья", "Белый слон", "Белый конь", "Белая пешка",
-    "Белый пегас", "Белая валькирия", "Белый кентавр", "Белый паладин", "Белый кузнечик",
+    "Белый пегас", "Белая валькирия", "Белый кентавр", "Белый паладин", "Белый кузнечик", "Белый хамелеон",
+    "Белый командир", "Белая обр. пешка", "Белая стена",
     "Чёрный король", "Чёрный ферзь", "Чёрная ладья", "Чёрный слон", "Чёрный конь", "Чёрная пешка",
-    "Чёрный пегас", "Чёрная валькирия", "Чёрный кентавр", "Чёрный паладин", "Чёрный кузнечик",
+    "Чёрный пегас", "Чёрная валькирия", "Чёрный кентавр", "Чёрный паладин", "Чёрный кузнечик", "Чёрный хамелеон",
+    "Чёрный командир", "Чёрная обр. пешка", "Чёрная стена",
     "Ластик")
 
 private fun rgb(r: Int, g: Int, b: Int): Int = Color.rgb(r, g, b)
@@ -56,7 +65,7 @@ private fun gradeColor(g: Grade): Int = when (g) {
     Grade.NONE -> Color.BLACK
 }
 
-// Юникод-символы шахматных фигур. Белые - контурные, чёрные - закрашенные.
+// Юникод-символы шахматных фигур. Заглавные - контурные, строчные - закрашенные.
 private fun glyph(p: Char): String = when (p) {
     'K' -> "♔"; 'Q' -> "♕"; 'R' -> "♖"; 'B' -> "♗"; 'N' -> "♘"; 'P' -> "♙"
     'k' -> "♚"; 'q' -> "♛"; 'r' -> "♜"; 'b' -> "♝"; 'n' -> "♞"; 'p' -> "♟"
@@ -73,7 +82,7 @@ private fun menuStartButton() = rectOf(190, 450, 490, 520)
 private fun setupBackButton() = rectOf(190, 560, 490, 600)
 private fun backButton() = rectOf(20, 15, 180, 55)
 private fun newGameButton() = rectOf(480, 15, 660, 55)
-private fun paletteButton(i: Int) = rectOf(510, 70 + i * 22, 660, 91 + i * 22)
+private fun paletteButton(v: Int) = rectOf(504, PAL_TOP + v * PAL_ROW, 668, PAL_TOP + v * PAL_ROW + 37)
 private fun edClearButton() = rectOf(20, 580, 160, 616)
 private fun edStdButton() = rectOf(175, 580, 315, 616)
 private fun edTurnButton() = rectOf(330, 580, 500, 616)
@@ -82,6 +91,8 @@ private fun edWithBotButton() = rectOf(20, 626, 330, 662)
 private fun edWithFriendButton() = rectOf(350, 626, 660, 662)
 private fun promoRect(i: Int) = rectOf(BOARD_X + (2 + i) * CELL, BOARD_Y + 3 * CELL,
                                        BOARD_X + (3 + i) * CELL, BOARD_Y + 4 * CELL)
+private fun capturedWhitePanel() = rectOf(20, 780, 335, 980)
+private fun capturedBlackPanel() = rectOf(345, 780, 660, 980)
 
 class ChessView(context: Context) : View(context) {
 
@@ -115,10 +126,17 @@ class ChessView(context: Context) : View(context) {
     private var promoMoves: List<Move> = emptyList()
     private var reviewId = 0
     private var reviewPrefix = ""
+    private val history = ArrayList<Pair<Board, Boolean>>()  // позиции партии для повторов
+    private val capturedByWhite = ArrayList<Char>()           // чёрные фигуры, которые взяли белые
+    private val capturedByBlack = ArrayList<Char>()           // белые фигуры, которые взяли чёрные
 
     private var editBoard: Board = emptyBoard()
     private var editWhite = true
     private var palSel = 0
+    private var palScroll = 0          // первая видимая строка палитры
+    private var palDrag = 0f           // накопленное движение пальца по палитре
+    private var palTouch = false       // касание началось внутри палитры
+    private var lastTouchLy = 0f
     private var editMsg = ""
 
     private val rnd = java.util.Random()
@@ -130,7 +148,7 @@ class ChessView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(Color.BLACK)
+        drawBackdrop(canvas, width, height)
         val scale = minOf(width.toFloat() / LW, height.toFloat() / LH)
         val offX = (width - LW * scale) / 2f
         val offY = (height - LH * scale) / 2f
@@ -139,6 +157,14 @@ class ChessView(context: Context) : View(context) {
         canvas.scale(scale, scale)
         drawLogical(canvas)
         canvas.restore()
+    }
+
+    // Фон окна: тёмная шашечная текстура (вместо чёрных полос по бокам).
+    private fun drawBackdrop(c: Canvas, w: Int, h: Int) {
+        fill(c, Rect(0, 0, w, h), rgb(26, 23, 21))
+        val s = 120
+        for (y in 0 until h step s) for (x in 0 until w step s)
+            if ((x / s + y / s) % 2 == 0) fill(c, Rect(x, y, x + s, y + s), rgb(32, 29, 27))
     }
 
     private fun drawLogical(c: Canvas) {
@@ -175,8 +201,29 @@ class ChessView(context: Context) : View(context) {
         }
     }
 
+    // Скруглённый прямоугольник: заливка и (необязательно) контур.
+    private fun roundRect(c: Canvas, r: Rect, fillColor: Int, edge: Int?, radius: Float) {
+        val rf = RectF(r)
+        paint.style = Paint.Style.FILL
+        paint.color = fillColor
+        c.drawRoundRect(rf, radius, radius, paint)
+        if (edge != null) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1f
+            paint.color = edge
+            c.drawRoundRect(rf, radius, radius, paint)
+        }
+    }
+
+    // Кнопка: тень, объёмная заливка, светлая полоса сверху и подпись.
     private fun button(c: Canvas, r: Rect, label: String, selected: Boolean) {
-        fill(c, r, if (selected) rgb(118, 150, 86) else rgb(80, 76, 72))
+        val shadow = Rect(r)
+        shadow.offset(0, 4)
+        roundRect(c, shadow, rgb(16, 14, 12), rgb(16, 14, 12), 14f)
+        roundRect(c, r, if (selected) rgb(108, 140, 78) else rgb(88, 82, 76),
+                  if (selected) rgb(62, 88, 40) else rgb(54, 50, 46), 14f)
+        val light = rectOf(r.left + 10, r.top + 3, r.right - 10, r.top + 7)
+        roundRect(c, light, if (selected) rgb(158, 192, 118) else rgb(128, 120, 111), null, 4f)
         text(c, r, label, 20f, Color.WHITE)
     }
 
@@ -241,10 +288,8 @@ class ChessView(context: Context) : View(context) {
         val h = r.height()
         val head = rectOf(r.left, r.top - (h * 0.10f).toInt(), r.right, r.top + (h * 0.52f).toInt())
         val size = h * 0.5f
-        text(c, head, glyph('n'), size, if (white) rgb(250, 248, 240) else rgb(45, 42, 40),
-             face = Typeface.DEFAULT)
-        text(c, head, glyph('N'), size, if (white) rgb(40, 30, 20) else rgb(190, 185, 175),
-             face = Typeface.DEFAULT)
+        text(c, head, glyph('n'), size, if (white) rgb(250, 248, 240) else rgb(45, 42, 40))
+        text(c, head, glyph('N'), size, if (white) rgb(40, 30, 20) else rgb(190, 185, 175))
     }
 
     // Золотой крест на голове паладина.
@@ -284,9 +329,107 @@ class ChessView(context: Context) : View(context) {
         line(c, b1[0], b1[1], b2[0], b2[1], rgb(30, 60, 20), 2f)
     }
 
-    // Фигура с объёмом: тень, заливка и контур. Пегас - конь с крыльями, валькирия - с короной и т.д.
+    // Красная звёздочка на голове командира отряда.
+    private fun drawCommanderStar(c: Canvas, r: Rect) {
+        val w = r.width().toFloat()
+        val h = r.height().toFloat()
+        val cx = r.left + 0.5f * w
+        val cy = r.top + 0.22f * h
+        val outer = 0.13f * h
+        val inner = outer * 0.45f
+        val pts = (0 until 10).map { i ->
+            val rad = if (i % 2 == 0) outer else inner
+            val ang = (-PI / 2 + i * PI / 5).toFloat()
+            floatArrayOf(cx + rad * cos(ang), cy + rad * sin(ang))
+        }
+        polygon(c, pts, rgb(220, 30, 30), rgb(90, 0, 0))
+    }
+
+    // Вопросительный знак на голове обратной пешки (вместо звёздочки командира).
+    private fun drawQuestionMark(c: Canvas, r: Rect) {
+        val w = r.width()
+        val h = r.height()
+        val cx = r.left + w / 2
+        val cy = r.top + (0.22f * h).toInt()
+        val size = 0.42f * h
+        val half = w / 4
+        val shadow = rectOf(cx - half + 1, cy - h / 4 + 1, cx + half + 1, cy + h / 4 + 1)
+        val mark = rectOf(cx - half, cy - h / 4, cx + half, cy + h / 4)
+        text(c, shadow, "?", size, rgb(20, 20, 60), bold = true)
+        text(c, mark, "?", size, rgb(40, 120, 235), bold = true)
+    }
+
+    // Узор хамелеона: тёмные пятнышки на теле и небольшой блик.
+    private fun drawChameleonSkin(c: Canvas, r: Rect, white: Boolean) {
+        val w = r.width().toFloat()
+        val h = r.height().toFloat()
+        fun dot(fx: Float, fy: Float, rad: Float, color: Int) {
+            paint.style = Paint.Style.FILL
+            paint.color = color
+            c.drawCircle(r.left + fx * w, r.top + fy * h, rad, paint)
+        }
+        val spot = if (white) rgb(110, 180, 80) else rgb(120, 200, 100)
+        dot(0.42f, 0.62f, 3f, spot)
+        dot(0.58f, 0.66f, 3f, spot)
+        dot(0.50f, 0.46f, 2f, spot)
+        dot(0.44f, 0.30f, 2f, if (white) Color.WHITE else rgb(190, 240, 160))  // блик
+    }
+
+    // Зелёная аура вокруг хамелеона: два тонких кольца.
+    private fun drawAura(c: Canvas, r: Rect) {
+        val w = r.width().toFloat()
+        val h = r.height().toFloat()
+        for ((inset, color) in listOf(0.04f to rgb(150, 235, 120), 0.12f to rgb(90, 200, 70))) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2f
+            paint.color = color
+            val dx = inset * w
+            val dy = inset * h
+            c.drawOval(RectF(r.left + dx, r.top + dy, r.right - dx, r.bottom - dy), paint)
+        }
+    }
+
+    // Стена: ряды кирпичей (светлые у белых, тёмные у чёрных).
+    private fun drawWall(c: Canvas, r: Rect, white: Boolean) {
+        val w = r.width().toFloat()
+        val h = r.height().toFloat()
+        val brick = if (white) rgb(226, 214, 190) else rgb(86, 76, 66)
+        val edge = if (white) rgb(196, 182, 156) else rgb(52, 45, 38)
+        val x0 = r.left + 0.06f * w
+        val x1 = r.left + 0.94f * w
+        val y0 = r.top + 0.18f * h
+        val y1 = r.top + 0.86f * h
+        val rows = 4
+        val rowH = (y1 - y0) / rows
+        val brickW = (x1 - x0) / 2
+        for (row in 0 until rows) {
+            val top = y0 + row * rowH
+            val bottom = top + rowH
+            val shift = if (row % 2 == 0) 0f else brickW / 2  // соседние ряды сдвинуты, как кирпичи
+            for (k in -1..1) {
+                val bl = maxOf(x0, x0 + shift + k * brickW)
+                val br = minOf(x1, x0 + shift + (k + 1) * brickW)
+                if (br > bl) {
+                    val rc = RectF(bl, top, br, bottom)
+                    paint.style = Paint.Style.FILL
+                    paint.color = brick
+                    c.drawRect(rc, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 2f
+                    paint.color = edge
+                    c.drawRect(rc, paint)
+                }
+            }
+        }
+    }
+
+    // Фигура без контрастной обводки: мягкая тень и закрашенный символ цвета стороны.
     private fun drawPiece(c: Canvas, r: Rect, p: Char, size: Float) {
         if (p == '.') return
+        if (isWall(p)) {
+            drawWall(c, r, isWhitePiece(p))
+            return
+        }
         val white = isWhitePiece(p)
         val upper = p.uppercaseChar()
         val pegasus = upper == 'G'
@@ -294,26 +437,36 @@ class ChessView(context: Context) : View(context) {
         val centaur = upper == 'C'
         val paladin = upper == 'A'
         val grass = upper == 'J'
+        val chameleon = upper == 'H'
+        val commander = upper == 'M'
+        val reversePawn = upper == 'Y'
         val base = when {
-            grass -> 'P'
+            grass || commander || reversePawn -> 'P'
+            chameleon -> 'B'
             pegasus || valkyrie || paladin -> 'N'
             centaur -> 'R'
             else -> upper
         }
         val fillGlyph = glyph(base.lowercaseChar())
-        val outlineGlyph = glyph(base)
 
         if (pegasus) drawWings(c, r, white)
         if (grass) drawLegs(c, r)
+        if (chameleon) drawAura(c, r)
 
         val shadow = Rect(r)
-        shadow.offset(2, 3)
-        text(c, shadow, fillGlyph, size, rgb(20, 15, 10))
-        val body = if (grass) (if (white) rgb(190, 230, 160) else rgb(40, 85, 35))
-                   else (if (white) rgb(250, 248, 240) else rgb(45, 42, 40))
+        shadow.offset(1, 2)
+        text(c, shadow, fillGlyph, size, rgb(90, 80, 70))
+        // Кузнечик - зелёный: светло-зелёный у белых, тёмно-зелёный у чёрных.
+        val body = when {
+            grass -> if (white) rgb(190, 230, 160) else rgb(40, 85, 35)
+            chameleon -> if (white) rgb(205, 240, 170) else rgb(35, 80, 45)
+            else -> if (white) rgb(250, 248, 240) else rgb(45, 42, 40)
+        }
         text(c, r, fillGlyph, size, body)
-        text(c, r, outlineGlyph, size, if (white) rgb(40, 30, 20) else rgb(190, 185, 175))
         if (valkyrie) drawCrown(c, r)
+        if (chameleon) drawChameleonSkin(c, r, white)
+        if (commander) drawCommanderStar(c, r)
+        if (reversePawn) drawQuestionMark(c, r)
         if (grass) drawAntennae(c, r)
         if (centaur) drawCentaurHead(c, r, white)
         if (paladin) drawCross(c, r)
@@ -334,7 +487,18 @@ class ChessView(context: Context) : View(context) {
     }
 
     private fun paintMode(c: Canvas) {
-        text(c, rectOf(0, 60, LW, 150), "ШАХМАТЫ", 56f, rgb(240, 217, 181), bold = true)
+        val title = rectOf(0, 60, LW, 150)
+        text(c, rectOf(4, 64, LW + 4, 154), "ШАХМАТЫ", 56f, rgb(14, 12, 10), bold = true)
+        text(c, title, "ШАХМАТЫ", 56f, rgb(240, 217, 181), bold = true)
+        // Золотые линии под заголовком и внизу, ряд декоративных фигур.
+        fill(c, rectOf(190, 150, 490, 153), rgb(176, 142, 84))
+        val row = charArrayOf('N', 'B', 'Q', 'k', 'b', 'n')
+        for (i in row.indices) {
+            val x = 130 + i * 84
+            drawPiece(c, rectOf(x, 620, x + 70, 690), row[i], 56f)
+        }
+        fill(c, rectOf(190, 712, 490, 715), rgb(176, 142, 84))
+
         button(c, modeButton(0), "С ботом", false)
         button(c, modeButton(1), "Вдвоём (на одном устройстве)", false)
         button(c, modeButton(2), "Кастомный режим", false)
@@ -361,12 +525,14 @@ class ChessView(context: Context) : View(context) {
             if (editBoard[sq] != '.') drawPiece(c, cell, editBoard[sq], 46f)
         }
 
-        for (i in PALETTE.indices) {
-            val rc = paletteButton(i)
+        // Палитра: видно 12 строк, остальные - прокруткой пальцем.
+        for (v in 0 until PAL_VISIBLE) {
+            val i = palScroll + v
+            val rc = paletteButton(v)
             fill(c, rc, if (palSel == i) rgb(118, 150, 86) else rgb(80, 76, 72))
-            val glyphRc = rectOf(rc.left, rc.top, rc.left + 36, rc.bottom)
-            val nameRc = rectOf(rc.left + 38, rc.top, rc.right, rc.bottom)
-            if (PALETTE[i] != '.') drawPiece(c, glyphRc, PALETTE[i], 18f)
+            val glyphRc = rectOf(rc.left, rc.top, rc.left + 40, rc.bottom)
+            val nameRc = rectOf(rc.left + 42, rc.top, rc.right, rc.bottom)
+            if (PALETTE[i] != '.') drawPiece(c, glyphRc, PALETTE[i], 26f)
             else text(c, glyphRc, "×", 20f, Color.WHITE)
             text(c, nameRc, PALETTE_NAMES[i], 15f, Color.WHITE, Align.LEFT)
         }
@@ -400,11 +566,9 @@ class ChessView(context: Context) : View(context) {
 
             for (m in selMoves) {
                 if (m.to != sq) continue
-                val cx = cell.exactCenterX()
-                val cy = cell.exactCenterY()
                 paint.style = Paint.Style.FILL
                 paint.color = rgb(90, 110, 70)
-                c.drawCircle(cx, cy, 12f, paint)
+                c.drawCircle(cell.exactCenterX(), cell.exactCenterY(), 12f, paint)
             }
         }
 
@@ -432,6 +596,44 @@ class ChessView(context: Context) : View(context) {
              Color.WHITE, Align.LEFT)
         text(c, rectOf(20, BOARD_Y + 8 * CELL + 38, LW - 20, BOARD_Y + 8 * CELL + 64), reviewText, 22f,
              rgb(230, 220, 170), Align.LEFT)
+
+        // Столы взятых фигур: слева - что взяли белые, справа - что взяли чёрные.
+        val diff = sumValue(capturedByWhite) - sumValue(capturedByBlack)  // >0 - перевес белых
+        val leftBal = if (diff > 0) "Перевес: +${pawnsText(diff)}" else ""
+        val rightBal = if (diff < 0) "Перевес: +${pawnsText(diff)}" else ""
+        drawCapturedPanel(c, capturedWhitePanel(), "Взято белыми", capturedByWhite, leftBal)
+        drawCapturedPanel(c, capturedBlackPanel(), "Взято чёрными", capturedByBlack, rightBal)
+    }
+
+    private fun sumValue(pieces: List<Char>): Int = pieces.sumOf { pieceValue(it.uppercaseChar()) }
+
+    // Перевес в пешках: 1,5 и т.п. (считаем в десятых долях пешки).
+    private fun pawnsText(value: Int): String {
+        val t = abs(value) / 10
+        return "${t / 10},${t % 10}"
+    }
+
+    private fun drawCapturedPanel(c: Canvas, rc: Rect, title: String, pieces: List<Char>, balance: String) {
+        roundRect(c, rc, rgb(44, 40, 36), rgb(96, 80, 56), 18f)
+        text(c, rectOf(rc.left + 14, rc.top + 8, rc.right - 14, rc.top + 36), title, 20f,
+             rgb(240, 217, 181), Align.LEFT, bold = true)
+        if (pieces.isEmpty()) {
+            text(c, rectOf(rc.left + 14, rc.top + 40, rc.right - 14, rc.top + 70), "пока пусто", 18f,
+                 rgb(150, 140, 125), Align.LEFT)
+        }
+        val cell = 44
+        val cols = maxOf(1, (rc.width() - 20) / cell)
+        val sorted = pieces.sortedByDescending { victimValue(it) }  // сильные фигуры - первыми
+        for ((i, p) in sorted.withIndex()) {
+            val x = rc.left + 10 + (i % cols) * cell
+            val y = rc.top + 40 + (i / cols) * cell
+            if (y + cell > rc.bottom - 30) break
+            drawPiece(c, rectOf(x, y, x + cell, y + cell), p, 36f)
+        }
+        if (balance.isNotEmpty()) {
+            text(c, rectOf(rc.left + 14, rc.bottom - 34, rc.right - 14, rc.bottom - 8), balance, 20f,
+                 rgb(230, 220, 170), Align.LEFT, bold = true)
+        }
     }
 
     // ---------- Логика партии ----------
@@ -455,6 +657,31 @@ class ChessView(context: Context) : View(context) {
             }
             return
         }
+
+        // Троекратное повторение позиции (с тем же ходящим) - ничья.
+        history.add(board.copyOf() to whiteToMove)
+        val repeats = history.count { it.second == whiteToMove && it.first.contentEquals(board) }
+        if (repeats >= 3) {
+            gameOver = true
+            status = "Ничья: троекратное повторение позиции."
+            return
+        }
+
+        // Недостаточно материала для мата: только короли и не больше одной лёгкой фигуры.
+        var minors = 0
+        var onlyMinors = true
+        for (p in board) {
+            if (p == '.') continue
+            val t = p.uppercaseChar()
+            if (t == 'K') continue
+            if (t == 'N' || t == 'B') minors++ else onlyMinors = false
+        }
+        if (onlyMinors && minors <= 1) {
+            gameOver = true
+            status = "Ничья: недостаточно фигур для мата."
+            return
+        }
+
         status = when {
             !vsBot -> "${if (whiteToMove) "Ход белых" else "Ход чёрных"}${if (checkSq >= 0) ". Шах!" else "."}"
             whiteToMove != playerWhite -> "Бот думает..."
@@ -486,8 +713,11 @@ class ChessView(context: Context) : View(context) {
         hasSel = false
         selMoves = emptyList()
         gameOver = false
+        history.clear()
+        capturedByWhite.clear()
+        capturedByBlack.clear()
         updateStatus()
-        if (vsBot && !gameOver && whiteToMove != playerWhite) scheduleBot(BOT_DELAY_FIRST)
+        if (vsBot && !gameOver && whiteToMove != playerWhite) scheduleBot(BOT_DELAY_MS)
         invalidate()
     }
 
@@ -540,6 +770,8 @@ class ChessView(context: Context) : View(context) {
 
     // Оценка хода в фоне. Пока она считается, интерфейс не зависает.
     private fun recordMove(b: Board, white: Boolean, m: Move) {
+        // Запоминаем взятую фигуру для столов взятых фигур.
+        if (b[m.to] != '.') (if (white) capturedByWhite else capturedByBlack).add(b[m.to])
         val prefix = (if (white) "Ход белых " else "Ход чёрных ") + moveText(m)
         val id = ++reviewId
         val thisPly = ply++
@@ -576,7 +808,7 @@ class ChessView(context: Context) : View(context) {
         selMoves = emptyList()
         whiteToMove = !whiteToMove
         updateStatus()
-        if (vsBot && !gameOver) scheduleBot(BOT_DELAY_AFTER_HUMAN)
+        if (vsBot && !gameOver) scheduleBot(BOT_DELAY_MS)
         invalidate()
     }
 
@@ -591,7 +823,7 @@ class ChessView(context: Context) : View(context) {
                 playHumanMove(matches[0])
                 return
             }
-            if (matches.size > 1) {  // превращение пешки - игрок выбирает фигуру
+            if (matches.size > 1) {  // превращение - игрок выбирает фигуру
                 promoPending = true
                 promoMoves = matches
                 return
@@ -630,16 +862,45 @@ class ChessView(context: Context) : View(context) {
     // ---------- Нажатия ----------
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
         val scale = minOf(width.toFloat() / LW, height.toFloat() / LH)
         val offX = (width - LW * scale) / 2f
         val offY = (height - LH * scale) / 2f
-        val x = ((event.x - offX) / scale).toInt()
-        val y = ((event.y - offY) / scale).toInt()
-        if (x < 0 || y < 0 || x >= LW || y >= LH) return true  // клик по чёрной полосе
-        handleClick(x, y)
-        invalidate()
+        val lx = (event.x - offX) / scale
+        val ly = (event.y - offY) / scale
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastTouchLy = ly
+                palDrag = 0f
+                palTouch = screen == Screen.EDITOR && lx >= 504 && lx < 668 &&
+                           ly >= PAL_TOP && ly < PAL_TOP + PAL_VISIBLE * PAL_ROW
+                val x = lx.toInt()
+                val y = ly.toInt()
+                if (x < 0 || y < 0 || x >= LW || y >= LH) return true  // клик по фону
+                handleClick(x, y)
+                invalidate()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (palTouch) scrollPalette(ly - lastTouchLy)  // палец вверх - список уходит вверх
+                lastTouchLy = ly
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> palTouch = false
+        }
         return true
+    }
+
+    // Прокрутка палитры: каждые 40 логических пикселей сдвигают список на одну строку.
+    private fun scrollPalette(dy: Float) {
+        val maxScroll = PALETTE.size - PAL_VISIBLE
+        palDrag += dy
+        while (palDrag >= PAL_ROW) {
+            if (palScroll < maxScroll) palScroll++
+            palDrag -= PAL_ROW
+        }
+        while (palDrag <= -PAL_ROW) {
+            if (palScroll > 0) palScroll--
+            palDrag += PAL_ROW
+        }
+        invalidate()
     }
 
     private fun handleClick(x: Int, y: Int) {
@@ -675,7 +936,7 @@ class ChessView(context: Context) : View(context) {
     }
 
     private fun clickEditor(x: Int, y: Int) {
-        for (i in PALETTE.indices) if (paletteButton(i).contains(x, y)) palSel = i
+        for (v in 0 until PAL_VISIBLE) if (paletteButton(v).contains(x, y)) palSel = palScroll + v
 
         when {
             edClearButton().contains(x, y) -> { editBoard = emptyBoard(); editMsg = "" }

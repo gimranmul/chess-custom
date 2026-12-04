@@ -46,4 +46,57 @@ class PerftTest {
         val pegasusMoves = legalMoves(b, true).count { it.from == 35 }
         assertEquals(21, pegasusMoves)
     }
+
+    @Test
+    fun reversePawnMovesOnlyForwardDiagonalAndCapturesStraight() {
+        // Белая обратная пешка на e4 (36): диагональ вперёд есть, назад и прямо на пустое - нет.
+        val b = emptyBoard()
+        b[60] = 'K'
+        b[7] = 'k'
+        b[36] = 'Y'
+        val moves = legalMoves(b, true).filter { it.from == 36 }.map { it.to }
+        assertEquals(true, 27 in moves && 29 in moves)
+        assertEquals(false, 43 in moves || 45 in moves || 28 in moves)
+    }
+
+    @Test
+    fun wallMovesHorizontallyOnly() {
+        // Белая стена на e4 (36): влево и вправо, вверх и вниз - нет.
+        val b = emptyBoard()
+        b[60] = 'K'
+        b[7] = 'k'
+        b[36] = 'W'
+        val moves = legalMoves(b, true).filter { it.from == 36 }.map { it.to }.toSet()
+        assertEquals(setOf(35, 34, 33, 32, 37, 38, 39), moves)
+    }
+
+    @Test
+    fun grasshopperCannotJumpOverWall() {
+        // Кузнечик на e2 (52), стена на e3 (44): прыжок на e4 (36) запрещён.
+        val b = emptyBoard()
+        b[60] = 'K'
+        b[7] = 'k'
+        b[52] = 'J'
+        b[44] = 'w'
+        val targets = legalMoves(b, true).filter { it.from == 52 }.map { it.to }
+        assertEquals(false, 36 in targets)
+    }
+
+    @Test
+    fun commanderDoesNotBreakWall() {
+        // Командир на e4 (36) не берёт стену на f4 (37).
+        val b = emptyBoard()
+        b[60] = 'K'
+        b[7] = 'k'
+        b[36] = 'M'
+        b[37] = 'w'
+        val targets = legalMoves(b, true).filter { it.from == 36 }.map { it.to }
+        assertEquals(false, 37 in targets)
+    }
+
+    @Test
+    fun startPositionHas20LegalMoves() {
+        // Быстрая проверка стартовой позиции (полный perft выше).
+        assertEquals(20, legalMoves(startBoard(), true).size)
+    }
 }

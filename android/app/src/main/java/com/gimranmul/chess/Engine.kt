@@ -1,11 +1,11 @@
 package com.gimranmul.chess
 
-// Шахматный движок: перенос okak.cpp без изменения правил.
-// Доска: 64 клетки, индекс = row * 8 + col. row 0 - восьмая горизонталь (верх), row 7 - первая.
+// Движок: точный перенос правил и оценки из okak.cpp (Windows-версия).
 // Белые фигуры - заглавные буквы, чёрные - строчные, '.' - пустая клетка.
 
 typealias Board = CharArray
 
+// promo: превращение ('Q', 'R', 'B', 'N' или '\u0000' - без превращения).
 data class Move(val from: Int, val to: Int, val promo: Char = '\u0000')
 
 const val MATE_SCORE = 100000
@@ -39,6 +39,8 @@ val KNIGHT_PST = intArrayOf(
     -50, -40, -30, -30, -30, -30, -40, -50)
 
 fun isWhitePiece(p: Char): Boolean = p in 'A'..'Z'
+// Стена: её не берут пешки, кузнечик через неё не прыгает, командир её не ломает.
+fun isWall(p: Char): Boolean = p == 'W' || p == 'w'
 fun inside(r: Int, c: Int): Boolean = r in 0..7 && c in 0..7
 
 fun pieceValue(t: Char): Int = when (t) {  // t - заглавная буква фигуры
@@ -51,6 +53,10 @@ fun pieceValue(t: Char): Int = when (t) {  // t - заглавная буква 
     'J' -> 200   // кузнечик (2 пешки)
     'V' -> 1200  // валькирия (около 12 пешек)
     'C' -> 850   // кентавр (около 8,5 пешек)
+    'H' -> 350   // хамелеон (около 3,5 пешек)
+    'M' -> 250   // командир отряда (2,5 пешки)
+    'Y' -> 150   // обратная пешка (1,5 пешки)
+    'W' -> 150   // стена (1,5 пешки)
     else -> 0    // король и паладин
 }
 
@@ -66,13 +72,18 @@ fun startBoard(): Board {
 
 fun emptyBoard(): Board = CharArray(64) { '.' }
 
-// Выполнить ход (без проверки легальности). Пешка, дошедшая до края, становится ферзём.
+// Выполнить ход (без проверки легальности).
+// Пешка, дошедшая до края, становится ферзём; для остальных превращение задаёт m.promo.
 fun applyMove(b: Board, m: Move): Board {
     val nb = b.copyOf()
     val p = b[m.from]
     nb[m.to] = p
     nb[m.from] = '.'
-    if (m.promo != '\u0000' && (p == 'P' || p == 'p' || p == 'J' || p == 'j')) {
+    val promotable = when (p.uppercaseChar()) {
+        'P', 'J', 'H', 'Y', 'M' -> true
+        else -> false
+    }
+    if (m.promo != '\u0000' && promotable) {
         nb[m.to] = if (isWhitePiece(p)) m.promo else m.promo.lowercaseChar()
     } else if (p == 'P' && m.to / 8 == 0) {
         nb[m.to] = 'Q'
@@ -86,8 +97,17 @@ fun applyMove(b: Board, m: Move): Board {
 // пешка - в ферзя, ладью, слона или коня; кузнечик - только в ладью, слона или коня.
 fun addPawnMove(out: MutableList<Move>, from: Int, to: Int, grasshopper: Boolean) {
     if (to / 8 == 0 || to / 8 == 7) {
-        val promos = if (grasshopper) listOf('R', 'B', 'N') else listOf('Q', 'R', 'B', 'N')
+        val promos = if (grasshopper) charArrayOf('R', 'B', 'N') else charArrayOf('Q', 'R', 'B', 'N')
         for (pr in promos) out.add(Move(from, to, pr))
+    } else {
+        out.add(Move(from, to))
+    }
+}
+
+// Ход фигуры, которая может превращаться (обратная пешка, командир): на последней горизонтали - выбор.
+fun addPromotingMove(out: MutableList<Move>, from: Int, to: Int) {
+    if (to / 8 == 0 || to / 8 == 7) {
+        for (pr in charArrayOf('Q', 'R', 'B', 'N')) out.add(Move(from, to, pr))
     } else {
         out.add(Move(from, to))
     }
@@ -112,7 +132,7 @@ fun genPseudo(b: Board, white: Boolean, out: MutableList<Move>) {
                 addPawnMove(out, i, nr * 8 + c, grass)
                 if (r == startRow && b[(r + 2 * dir) * 8 + c] == '.')
                     out.add(Move(i, (r + 2 * dir) * 8 + c))
-            } else if (grass && inside(nr, c) && inside(r + 2 * dir, c) &&
+            } else if (grass && inside(nr, c) && inside(r + 2 * dir, c) && !isWall(b[nr * 8 + c]) &&
                        b[(r + 2 * dir) * 8 + c] == '.') {
                 // Кузнечик: через одну фигуру на пути перепрыгивает на две клетки.
                 addPawnMove(out, i, (r + 2 * dir) * 8 + c, grass)
@@ -121,11 +141,11 @@ fun genPseudo(b: Board, white: Boolean, out: MutableList<Move>) {
                 val nc = c + dc
                 if (!inside(nr, nc)) continue
                 val target = b[nr * 8 + nc]
-                if (target != '.' && isWhitePiece(target) != white)
+                if (target != '.' && isWhitePiece(target) != white && !isWall(target))
                     addPawnMove(out, i, nr * 8 + nc, grass)
             }
         } else if (t == 'N' || t == 'G' || t == 'V' || t == 'C' || t == 'A') {
-            // конь (пегас, валькирия, кентавр и паладин тоже ходят как конь)
+            // Конь; пегас, валькирия, кентавр и паладин тоже ходят как конь.
             for (k in 0 until 8) {
                 val nr = r + KN_DR[k]
                 val nc = c + KN_DC[k]
@@ -133,13 +153,18 @@ fun genPseudo(b: Board, white: Boolean, out: MutableList<Move>) {
                 val target = b[nr * 8 + nc]
                 if (target == '.' || isWhitePiece(target) != white) out.add(Move(i, nr * 8 + nc))
             }
-        } else if (t == 'K') {
+        } else if (t == 'K' || t == 'M') {
+            // Командир ходит на соседнюю клетку, как король (но королём не является).
             for (k in 0 until 8) {
                 val nr = r + DR_ALL[k]
                 val nc = c + DC_ALL[k]
                 if (!inside(nr, nc)) continue
                 val target = b[nr * 8 + nc]
-                if (target == '.' || isWhitePiece(target) != white) out.add(Move(i, nr * 8 + nc))
+                // Командир не ломает стену.
+                if (target == '.' || (isWhitePiece(target) != white && !(t == 'M' && isWall(target)))) {
+                    if (t == 'M') addPromotingMove(out, i, nr * 8 + nc)
+                    else out.add(Move(i, nr * 8 + nc))
+                }
             }
         }
         if (t == 'A') {  // паладин ходит ещё и как король (на соседнюю клетку)
@@ -151,12 +176,14 @@ fun genPseudo(b: Board, white: Boolean, out: MutableList<Move>) {
                 if (target == '.' || isWhitePiece(target) != white) out.add(Move(i, nr * 8 + nc))
             }
         }
-        if (t == 'B' || t == 'R' || t == 'Q' || t == 'G' || t == 'V' || t == 'C') {
-            // скользящие фигуры (пегас - как слон, валькирия - как ферзь)
+        if (t == 'B' || t == 'R' || t == 'Q' || t == 'G' || t == 'V' || t == 'C' || t == 'H' || t == 'W') {
+            // Скользящие фигуры: пегас и хамелеон - как слон, валькирия - как ферзь,
+            // стена - только по горизонтали.
             for (k in 0 until 8) {
                 val diagonal = DR_ALL[k] != 0 && DC_ALL[k] != 0
-                if ((t == 'B' || t == 'G') && !diagonal) continue
-                if ((t == 'R' || t == 'C') && diagonal) continue  // ладья и кентавр - только прямо
+                if ((t == 'B' || t == 'G' || t == 'H') && !diagonal) continue
+                if (t == 'W' && DR_ALL[k] != 0) continue
+                if ((t == 'R' || t == 'C') && diagonal) continue
                 var nr = r + DR_ALL[k]
                 var nc = c + DC_ALL[k]
                 while (inside(nr, nc)) {
@@ -170,6 +197,34 @@ fun genPseudo(b: Board, white: Boolean, out: MutableList<Move>) {
                     nr += DR_ALL[k]
                     nc += DC_ALL[k]
                 }
+            }
+        }
+        if (t == 'Y') {
+            // Обратная пешка: на одну клетку по диагонали вперёд (только на пустое поле),
+            // бьёт на одну клетку прямо вперёд. Назад не ходит.
+            val fwd = if (white) -1 else 1
+            val nr = r + fwd
+            if (inside(nr, c) && b[nr * 8 + c] != '.' && isWhitePiece(b[nr * 8 + c]) != white &&
+                !isWall(b[nr * 8 + c]))
+                addPromotingMove(out, i, nr * 8 + c)
+            for (dc in intArrayOf(-1, 1)) {
+                val nc = c + dc
+                if (inside(nr, nc) && b[nr * 8 + nc] == '.') addPromotingMove(out, i, nr * 8 + nc)
+            }
+        }
+        if (t == 'H') {
+            // Хамелеон ходит ещё и на одну клетку вперёд, как пешка (без взятия).
+            val dir = if (white) -1 else 1
+            val startRow = if (white) 6 else 1
+            val nr = r + dir
+            if (inside(nr, c) && b[nr * 8 + c] == '.') {
+                if (nr == 0 || nr == 7) {
+                    for (pr in charArrayOf('Q', 'R', 'B', 'N')) out.add(Move(i, nr * 8 + c, pr))
+                } else {
+                    out.add(Move(i, nr * 8 + c))
+                }
+                if (r == startRow && b[(r + 2 * dir) * 8 + c] == '.')
+                    out.add(Move(i, (r + 2 * dir) * 8 + c))
             }
         }
     }
@@ -201,6 +256,9 @@ fun isSquareAttacked(b: Board, sq: Int, byWhite: Boolean): Boolean {
                 return true
         }
     }
+    // Обратная пешка бьёт прямо вперёд: атакует клетку, если стоит прямо позади неё.
+    val yr = if (byWhite) r + 1 else r - 1
+    if (inside(yr, c) && isKind(b[yr * 8 + c], byWhite, 'Y')) return true
 
     // Прыгающие фигуры: конь, пегас, валькирия, кентавр, паладин.
     for (k in 0 until 8) {
@@ -208,16 +266,19 @@ fun isSquareAttacked(b: Board, sq: Int, byWhite: Boolean): Boolean {
         val nc = c + KN_DC[k]
         if (!inside(nr, nc)) continue
         val p = b[nr * 8 + nc]
-        if (isKind(p, byWhite, 'N') || isKind(p, byWhite, 'G') ||
-            isKind(p, byWhite, 'V') || isKind(p, byWhite, 'C') || isKind(p, byWhite, 'A'))
+        if (isKind(p, byWhite, 'N') || isKind(p, byWhite, 'G') || isKind(p, byWhite, 'V') ||
+            isKind(p, byWhite, 'C') || isKind(p, byWhite, 'A'))
             return true
     }
 
-    // Король (соседние клетки) и паладин.
+    // Король (соседние клетки). Командир бьёт соседние клетки, кроме стены.
+    val wallHere = isWall(b[sq])
     for (k in 0 until 8) {
         val nr = r + DR_ALL[k]
         val nc = c + DC_ALL[k]
-        if (inside(nr, nc) && (isKind(b[nr * 8 + nc], byWhite, 'K') || isKind(b[nr * 8 + nc], byWhite, 'A')))
+        if (!inside(nr, nc)) continue
+        val p = b[nr * 8 + nc]
+        if (isKind(p, byWhite, 'K') || isKind(p, byWhite, 'A') || (!wallHere && isKind(p, byWhite, 'M')))
             return true
     }
 
@@ -229,12 +290,13 @@ fun isSquareAttacked(b: Board, sq: Int, byWhite: Boolean): Boolean {
         while (inside(nr, nc)) {
             val p = b[nr * 8 + nc]
             if (p != '.') {
-                val hit = if (diagonal)
-                    (isKind(p, byWhite, 'B') || isKind(p, byWhite, 'G') ||
-                     isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V'))
-                else
-                    (isKind(p, byWhite, 'R') || isKind(p, byWhite, 'C') ||
-                     isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V'))
+                val hit = if (diagonal) {
+                    isKind(p, byWhite, 'B') || isKind(p, byWhite, 'G') || isKind(p, byWhite, 'Q') ||
+                        isKind(p, byWhite, 'V') || isKind(p, byWhite, 'H')
+                } else {
+                    isKind(p, byWhite, 'R') || isKind(p, byWhite, 'C') || isKind(p, byWhite, 'Q') ||
+                        isKind(p, byWhite, 'V') || (DR_ALL[k] == 0 && isKind(p, byWhite, 'W'))
+                }
                 if (hit) return true
                 break
             }
@@ -256,8 +318,8 @@ fun isInCheck(b: Board, white: Boolean): Boolean {
 fun legalMoves(b: Board, white: Boolean): List<Move> {
     val pseudo = ArrayList<Move>()
     genPseudo(b, white, pseudo)
-    val legal = ArrayList<Move>()
     val king = findKing(b, white)
+    val legal = ArrayList<Move>()
     for (m in pseudo) {
         val nb = applyMove(b, m)
         val k = if (king == m.from) m.to else king  // если ходит король, его новая клетка
@@ -275,9 +337,11 @@ fun evaluate(b: Board): Int {
         val white = isWhitePiece(p)
         val t = p.uppercaseChar()
         val idx = if (white) i else (i xor 56)  // для чёрных зеркалим таблицу по горизонтали
-        var pst = 0
-        if (t == 'P') pst = PAWN_PST[idx]
-        else if (t == 'N') pst = KNIGHT_PST[idx]
+        val pst = when (t) {
+            'P' -> PAWN_PST[idx]
+            'N' -> KNIGHT_PST[idx]
+            else -> 0
+        }
         val total = pieceValue(t) + pst
         score += if (white) total else -total
     }
@@ -286,14 +350,29 @@ fun evaluate(b: Board): Int {
 
 // Сначала пробуем взятия самых дорогих фигур (помогает альфа-бета отсечению).
 fun orderMoves(b: Board, moves: List<Move>): List<Move> =
-    moves.sortedByDescending { victimValue(b[it.to]) }  // sortedBy стабильна, как stable_sort
+    moves.sortedByDescending { victimValue(b[it.to]) }
+
+// Поиск взятий на листьях перебора (борьба с "эффектом горизонта").
+// Возвращает оценку с точки зрения стороны, которая ходит (как и negamax).
+fun qsearch(b: Board, white: Boolean, alpha0: Int, beta: Int): Int {
+    var alpha = alpha0
+    val stand = evaluate(b)
+    var best = if (white) stand else -stand  // "стоять на месте": не брать ничего
+    if (best >= beta) return best
+    if (best > alpha) alpha = best
+    val caps = orderMoves(b, legalMoves(b, white).filter { b[it.to] != '.' })
+    for (m in caps) {
+        val score = -qsearch(applyMove(b, m), !white, -beta, -alpha)
+        if (score > best) best = score
+        if (best > alpha) alpha = best
+        if (alpha >= beta) break
+    }
+    return best
+}
 
 // Негамакс с альфа-бета отсечением. Возвращает оценку с точки зрения стороны white.
 fun negamax(b: Board, white: Boolean, depth: Int, alphaIn: Int, beta: Int, ply: Int): Int {
-    if (depth == 0) {  // лист перебора: только оценка
-        val e = evaluate(b)
-        return if (white) e else -e
-    }
+    if (depth == 0) return qsearch(b, white, alphaIn, beta)  // лист перебора: досчитываем взятия
     val moves = legalMoves(b, white)
     if (moves.isEmpty()) {
         // Мат (чем раньше, тем хуже для проигравшего) или пат.
@@ -355,13 +434,11 @@ enum class Grade(val title: String, val symbol: String) {
 }
 
 // Ход в виде "e2e4".
-fun moveText(m: Move): String {
-    val sb = StringBuilder()
-    sb.append('a' + m.from % 8)
-    sb.append('8' - m.from / 8)
-    sb.append('a' + m.to % 8)
-    sb.append('8' - m.to / 8)
-    return sb.toString()
+fun moveText(m: Move): String = buildString {
+    append('a' + m.from % 8)
+    append('8' - m.from / 8)
+    append('a' + m.to % 8)
+    append('8' - m.to / 8)
 }
 
 // Небольшая книга дебюта: учебные первые ходы (только из обычной стартовой позиции).
@@ -392,17 +469,17 @@ fun analyzeRoot(b: Board, white: Boolean, depth: Int): RootAnalysis {
 
 // Оценка сделанного хода m в позиции b (ход ещё не сделан).
 fun reviewMove(b: Board, white: Boolean, m: Move): Grade {
-    val an = analyzeRoot(b, white, ANALYSIS_DEPTH)
-    var best = an.best
-    var second = an.second
-    val bestMove = an.bestMove
-    var played = -INF
+    val ra = analyzeRoot(b, white, ANALYSIS_DEPTH)
+    val best = ra.best
+    var second = ra.second
 
     // Точная оценка сыгранного хода. Если это лучший ход, его оценка уже известна.
+    var played = -INF
     var found = false
     for (lm in legalMoves(b, white)) {
         if (lm.from == m.from && lm.to == m.to && lm.promo == m.promo) {
-            val isBest = lm.from == bestMove.from && lm.to == bestMove.to && lm.promo == bestMove.promo
+            val bm = ra.bestMove
+            val isBest = lm.from == bm.from && lm.to == bm.to && lm.promo == bm.promo
             played = if (isBest) best else -negamax(applyMove(b, lm), !white, ANALYSIS_DEPTH - 1, -INF, INF, 1)
             found = true
         }
@@ -410,19 +487,22 @@ fun reviewMove(b: Board, white: Boolean, m: Move): Grade {
     if (!found) return Grade.NONE
     if (second == -INF) second = best  // единственный legal ход
 
-    val loss = best - played  // сколько потеряно по сравнению с лучшим
+    val loss = best - played  // сколько сотых пешки потеряно по сравнению с лучшим
     val gap = best - second   // насколько лучший ход лучше второго
 
-    // Жертва: фигура дороже взятой, и после хода её может взять противник.
+    // Жертва: фигура дороже взятой, и её реально может законно взять противник.
+    // (Король не берёт защищённую фигуру, поэтому такой ход жертвой не считается.)
     val after = applyMove(b, m)
-    val enemy = ArrayList<Move>()
-    genPseudo(after, !white, enemy)
-    val attacked = enemy.any { it.to == m.to }
+    val attacked = legalMoves(after, !white).any { it.to == m.to }
     val moved = pieceValue(b[m.from].uppercaseChar())
     val sacrifice = attacked && moved >= victimValue(b[m.to]) + 300
+    // Как в chess.com: жертва не считается, если позиция и так полностью выиграна.
+    var before = evaluate(b)
+    if (!white) before = -before
+    val alreadyWinning = before >= 600
 
     if (loss <= 5) {
-        if (sacrifice && gap >= 100) return Grade.BRILLIANT
+        if (sacrifice && gap >= 100 && !alreadyWinning) return Grade.BRILLIANT
         if (gap >= 150) return Grade.GREAT
         return Grade.BEST
     }
