@@ -213,20 +213,16 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                 }
             }
         }
-        if (t == 'Y') {  // обратная пешка: ходит на одну клетку по диагонали (в любую сторону),
-                         // а бьёт только по диагонали вперёд
+        if (t == 'Y') {  // обратная пешка: ходит на одну клетку по диагонали только вперёд (на пустое поле),
+                         // бьёт на одну клетку прямо вперёд
             int fwd = white ? -1 : 1;
-            for (int dr = -1; dr <= 1; dr += 2) {
-                for (int dc = -1; dc <= 1; dc += 2) {
-                    int nr = r + dr, nc = c + dc;
-                    if (!inside(nr, nc)) continue;
-                    char target = b[nr * 8 + nc];
-                    if (target == '.') {
-                        out.push_back({i, nr * 8 + nc});
-                    } else if (dr == fwd && isWhitePiece(target) != white) {
-                        out.push_back({i, nr * 8 + nc});
-                    }
-                }
+            int nr = r + fwd;
+            if (inside(nr, c) && b[nr * 8 + c] != '.' && isWhitePiece(b[nr * 8 + c]) != white)
+                out.push_back({i, nr * 8 + c});
+            for (int dc = -1; dc <= 1; dc += 2) {
+                int nc = c + dc;
+                if (inside(nr, nc) && b[nr * 8 + nc] == '.')
+                    out.push_back({i, nr * 8 + nc});
             }
         }
         if (t == 'H') {  // хамелеон ходит ещё и на одну клетку вперёд, как пешка (без взятия)
@@ -270,10 +266,14 @@ bool isSquareAttacked(const Board& b, int sq, bool byWhite) {
     if (inside(pr, 0)) {
         for (int dc = -1; dc <= 1; dc += 2) {
             int pc = c + dc;
-            if (inside(pr, pc) && (isKind(b[pr * 8 + pc], byWhite, 'P') || isKind(b[pr * 8 + pc], byWhite, 'J') ||
-                                   isKind(b[pr * 8 + pc], byWhite, 'Y')))
+            if (inside(pr, pc) && (isKind(b[pr * 8 + pc], byWhite, 'P') || isKind(b[pr * 8 + pc], byWhite, 'J')))
                 return true;
         }
+    }
+    // Обратная пешка бьёт прямо вперёд: атакует клетку, если стоит прямо позади неё.
+    {
+        int yr = byWhite ? r + 1 : r - 1;
+        if (inside(yr, c) && isKind(b[yr * 8 + c], byWhite, 'Y')) return true;
     }
 
     // Прыгающие фигуры: конь, пегас, валькирия, кентавр.
