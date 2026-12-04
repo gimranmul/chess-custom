@@ -1194,14 +1194,14 @@ void drawAura(HDC hdc, RECT rc) {
     SelectObject(hdc, oldBrush);
 }
 
-// Фигура с объёмом: тень, заливка и контур.
+// Фигура: мягкая тень и заливка цветом стороны.
 // Белые - светлая заливка с тёмным контуром, чёрные - тёмная заливка с серым контуром.
 // Пегас (G) рисуется как конь с крыльями.
 // Стена: ряды кирпичей (светлые у белых, тёмные у чёрных).
 void drawWall(HDC hdc, RECT rc, bool white) {
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
     COLORREF brick = white ? RGB(226, 214, 190) : RGB(86, 76, 66);
-    COLORREF edge = white ? RGB(60, 48, 34) : RGB(20, 16, 12);
+    COLORREF edge = white ? RGB(196, 182, 156) : RGB(52, 45, 38);  // контур того же тона, без резкого контраста
     HBRUSH brush = CreateSolidBrush(brick);
     HPEN pen = CreatePen(PS_SOLID, 2, edge);
     HGDIOBJ oldBrush = SelectObject(hdc, brush);
@@ -1243,24 +1243,23 @@ void drawPiece(HDC hdc, RECT rc, char p, HFONT font) {
     bool commander = (upper == 'M');
     bool reversePawn = (upper == 'Y');
     char base = (grass || commander || reversePawn) ? 'P' : chameleon ? 'B' : ((pegasus || valkyrie || paladin) ? 'N' : (centaur ? 'R' : upper));  // внешний вид
-    // Заливка - закрашенный символ фигуры, контур - контурный символ.
+    // Фигура - один закрашенный символ, без контрастной обводки: цвет фигуры виден сразу.
     const wchar_t* fill = pieceGlyph(static_cast<char>(tolower(static_cast<unsigned char>(base))));
-    const wchar_t* outline = pieceGlyph(base);
     const UINT fmt = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
 
     if (pegasus) drawWings(hdc, rc, white);
     if (grass) drawLegs(hdc, rc);
     if (chameleon) drawAura(hdc, rc);
 
+    // Мягкая тень - только для объёма, без тёмного контура.
     RECT shadow = rc;
-    OffsetRect(&shadow, 2, 3);
-    drawText(hdc, shadow, fill, font, RGB(20, 15, 10), fmt);
+    OffsetRect(&shadow, 1, 2);
+    drawText(hdc, shadow, fill, font, RGB(90, 80, 70), fmt);
     // Кузнечик - зелёный: светло-зелёный у белых, тёмно-зелёный у чёрных.
     COLORREF bodyColor = grass ? (white ? RGB(190, 230, 160) : RGB(40, 85, 35))
                        : chameleon ? (white ? RGB(205, 240, 170) : RGB(35, 80, 45))
                        : (white ? RGB(250, 248, 240) : RGB(45, 42, 40));
     drawText(hdc, rc, fill, font, bodyColor, fmt);
-    drawText(hdc, rc, outline, font, white ? RGB(40, 30, 20) : RGB(190, 185, 175), fmt);
     if (valkyrie) drawCrown(hdc, rc);
     if (chameleon) drawChameleonSkin(hdc, rc, white);
     if (commander) drawCommanderStar(hdc, rc);
