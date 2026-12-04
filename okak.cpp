@@ -619,6 +619,8 @@ Grade g_lastGrade = G_NONE;   // метка последнего хода
 wstring g_reviewText;         // текст метки под доской
 int g_ply = 0;                // сколько ходов сделано в партии
 vector<pair<Board, bool>> g_history;  // все позиции партии (доска, чей ход) для повторов
+vector<char> g_capturedByWhite;       // чёрные фигуры, которые взяли белые
+vector<char> g_capturedByBlack;       // белые фигуры, которые взяли чёрные
 bool g_startStandard = true;  // стартовая позиция - обычная (для книги дебютов)
 bool g_promoPending = false;  // ждём выбор фигуры для превращения пешки
 vector<Move> g_promoMoves;    // варианты превращения
@@ -756,6 +758,8 @@ void resetGame(HWND hwnd) {
     g_selMoves.clear();
     g_gameOver = false;
     g_history.clear();
+    g_capturedByWhite.clear();
+    g_capturedByBlack.clear();
     updateStatus();
     if (g_vsBot && !g_gameOver && g_whiteToMove != g_playerWhite)
         SetTimer(hwnd, BOT_TIMER_ID, BOT_DELAY_MS, nullptr);
@@ -834,6 +838,8 @@ DWORD WINAPI reviewThread(LPVOID param) {
 
 // Запускает оценку хода в фоне. Пока она считается, игра не зависает.
 void recordMove(HWND hwnd, const Board& b, bool white, Move m) {
+    // Запоминаем взятую фигуру для панелей по бокам доски.
+    if (b[m.to] != '.') (white ? g_capturedByWhite : g_capturedByBlack).push_back(b[m.to]);
     wstring prefix = wstring(white ? L"Ход белых " : L"Ход чёрных ") + moveText(m);
     int id = ++g_reviewId;
     int ply = g_ply++;
@@ -1218,8 +1224,29 @@ void fillRect(HDC hdc, const RECT& rc, COLORREF color) {
     DeleteObject(brush);
 }
 
+// Скруглённый прямоугольник с заливкой и контуром.
+void roundRect(HDC hdc, RECT rc, COLORREF fill, COLORREF edge, int radius) {
+    HBRUSH brush = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ oldBrush = SelectObject(hdc, brush);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+// Кнопка: тень, объёмная заливка, светлая полоса сверху и подпись.
 void drawButton(HDC hdc, RECT rc, const wchar_t* text, bool selected, HFONT font) {
-    fillRect(hdc, rc, selected ? RGB(118, 150, 86) : RGB(80, 76, 72));
+    RECT shadow = rc;
+    OffsetRect(&shadow, 0, 4);
+    roundRect(hdc, shadow, RGB(16, 14, 12), RGB(16, 14, 12), 14);
+    roundRect(hdc, rc, selected ? RGB(108, 140, 78) : RGB(88, 82, 76),
+              selected ? RGB(62, 88, 40) : RGB(54, 50, 46), 14);
+    RECT light{rc.left + 10, rc.top + 3, rc.right - 10, rc.top + 7};
+    COLORREF lightColor = selected ? RGB(158, 192, 118) : RGB(128, 120, 111);
+    roundRect(hdc, light, lightColor, lightColor, 4);
     drawText(hdc, rc, text, font, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -1258,7 +1285,18 @@ void drawBadge(HDC hdc, RECT cell, Grade g) {
 void paintMode(HDC hdc, const Fonts& f) {
     const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
     RECT title{0, 60, CLIENT_W, 150};
+    RECT titleShadow = title;
+    OffsetRect(&titleShadow, 4, 4);
+    drawText(hdc, titleShadow, L"ШАХМАТЫ", f.title, RGB(14, 12, 10), center);
     drawText(hdc, title, L"ШАХМАТЫ", f.title, RGB(240, 217, 181), center);
+    // Золотые линии под заголовком и внизу, ряд декоративных фигур.
+    fillRect(hdc, RECT{190, 150, 490, 153}, RGB(176, 142, 84));
+    const char row[6] = {'N', 'B', 'Q', 'k', 'b', 'n'};
+    for (int i = 0; i < 6; i++) {
+        int x = 130 + i * 84;
+        drawPiece(hdc, RECT{x, 620, x + 70, 690}, row[i], f.editPiece);
+    }
+    fillRect(hdc, RECT{190, 712, 490, 715}, RGB(176, 142, 84));
 
     drawButton(hdc, modeButton(0), L"С ботом", false, f.button);
     drawButton(hdc, modeButton(1), L"Вдвоём (на одном устройстве)", false, f.button);
@@ -1538,6 +1576,86 @@ struct View {
     int dw, dh;      // её размер в пикселях
 };
 
+// Фон окна: тёмная шашечная текстура (вместо чёрных полос по бокам).
+void drawBackdrop(HDC hdc, int w, int h) {
+    fillRect(hdc, RECT{0, 0, w, h}, RGB(26, 23, 21));
+    const int S = 120;
+    for (int y = 0; y < h; y += S)
+        for (int x = 0; x < w; x += S)
+            if (((x / S) + (y / S)) % 2 == 0)
+                fillRect(hdc, RECT{x, y, x + S, y + S}, RGB(32, 29, 27));
+}
+
+// Золотая рамка вокруг игрового поля.
+void drawCanvasFrame(HDC hdc, const View& v) {
+    RECT out{v.offX - 2, v.offY - 2, v.offX + v.dw + 2, v.offY + v.dh + 2};
+    HBRUSH brush = CreateSolidBrush(RGB(150, 118, 72));
+    FrameRect(hdc, &out, brush);
+    InflateRect(&out, -1, -1);
+    FrameRect(hdc, &out, brush);
+    DeleteObject(brush);
+}
+
+int sumValue(const vector<char>& pieces) {
+    int s = 0;
+    for (char p : pieces) s += pieceValue(static_cast<char>(toupper(static_cast<unsigned char>(p))));
+    return s;
+}
+
+// Панель взятых фигур: заголовок, сетка фигур (сильные сверху) и перевес.
+void drawCapturedPanel(HDC hdc, RECT rc, const wchar_t* title, vector<char> pieces, const wstring& balance) {
+    roundRect(hdc, rc, RGB(44, 40, 36), RGB(96, 80, 56), 18);
+    HFONT head = makeFont(-22, L"Segoe UI", FW_BOLD);
+    HFONT small = makeFont(-17, L"Segoe UI");
+    HFONT glyph = makeFont(-40, L"Segoe UI Symbol");
+    RECT tr{rc.left + 14, rc.top + 10, rc.right - 14, rc.top + 40};
+    drawText(hdc, tr, title, head, RGB(240, 217, 181), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    std::sort(pieces.begin(), pieces.end(), [](char a, char b) {
+        return victimValue(a) > victimValue(b);
+    });
+    const int cell = 56;
+    int cols = std::max(1, static_cast<int>(rc.right - rc.left - 20) / cell);
+    for (size_t i = 0; i < pieces.size(); i++) {
+        int x = rc.left + 10 + (static_cast<int>(i) % cols) * cell;
+        int y = rc.top + 50 + (static_cast<int>(i) / cols) * cell;
+        drawPiece(hdc, RECT{x, y, x + cell, y + cell}, pieces[i], glyph);
+    }
+    if (pieces.empty()) {
+        RECT none{rc.left + 14, rc.top + 50, rc.right - 14, rc.top + 90};
+        drawText(hdc, none, L"пока пусто", small, RGB(150, 140, 125), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
+    if (!balance.empty()) {
+        RECT br{rc.left + 14, rc.bottom - 44, rc.right - 14, rc.bottom - 12};
+        drawText(hdc, br, balance.c_str(), head, RGB(230, 220, 170), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
+    DeleteObject(glyph);
+    DeleteObject(small);
+    DeleteObject(head);
+}
+
+// Столы по бокам доски во время игры: слева - что взяли белые, справа - что взяли чёрные.
+void drawSidePanels(HDC hdc, const View& v, int w, int h) {
+    int leftW = v.offX;
+    int rightX = v.offX + v.dw;
+    int rightW = w - rightX;
+    if (leftW < 150 || rightW < 150) return;  // окно слишком узкое - панелей нет
+    (void)h;
+
+    int diff = sumValue(g_capturedByWhite) - sumValue(g_capturedByBlack);  // >0 - перевес белых
+    auto pawns = [](int value) {
+        int t = std::abs(value) / 10;  // десятые доли пешки
+        return std::to_wstring(t / 10) + L"," + std::to_wstring(t % 10);
+    };
+    wstring leftBal = diff > 0 ? L"Перевес: +" + pawns(diff) : L"";
+    wstring rightBal = diff < 0 ? L"Перевес: +" + pawns(diff) : L"";
+
+    RECT lp{12, v.offY, leftW - 12, v.offY + v.dh};
+    RECT rp{rightX + 12, v.offY, w - 12, v.offY + v.dh};
+    drawCapturedPanel(hdc, lp, L"Взято белыми", g_capturedByWhite, leftBal);
+    drawCapturedPanel(hdc, rp, L"Взято чёрными", g_capturedByBlack, rightBal);
+}
+
 View currentView(int w, int h) {
     // Масштаб подбираем так, чтобы поле целиком влезло в окно.
     int dw = w, dh = h;
@@ -1666,7 +1784,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC frame = CreateCompatibleDC(hdc);
             HBITMAP frameBmp = CreateCompatibleBitmap(hdc, w, h);
             HGDIOBJ oldFrame = SelectObject(frame, frameBmp);
-            fillRect(frame, RECT{0, 0, w, h}, RGB(0, 0, 0));
+            drawBackdrop(frame, w, h);
             // Поле в логическом размере 680x780 растягиваем с сохранением пропорций.
             HDC mem = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, CLIENT_W, CLIENT_H);
@@ -1676,6 +1794,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetStretchBltMode(frame, HALFTONE);
             SetBrushOrgEx(frame, 0, 0, nullptr);
             StretchBlt(frame, v.offX, v.offY, v.dw, v.dh, mem, 0, 0, CLIENT_W, CLIENT_H, SRCCOPY);
+            drawCanvasFrame(frame, v);
+            if (g_screen == SCREEN_GAME) drawSidePanels(frame, v, w, h);
             SelectObject(mem, oldBmp);
             DeleteObject(bmp);
             DeleteDC(mem);
@@ -1794,15 +1914,16 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     if (!RegisterClassW(&wc)) return 0;
 
     DWORD style = WINDOWED_STYLE;
-    // Размер окна умножаем на масштаб экрана, чтобы на 125%/150% оно выглядело как обычно.
-    HDC screenDc = GetDC(nullptr);
-    int dpi = GetDeviceCaps(screenDc, LOGPIXELSX);
-    ReleaseDC(nullptr, screenDc);
-    RECT rc = {0, 0, CLIENT_W * dpi / 96, CLIENT_H * dpi / 96};
+    // По умолчанию окно 1920x1080, но не больше рабочей области экрана (без панели задач).
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    RECT rc = {0, 0, 1920, 1080};
     AdjustWindowRect(&rc, style, FALSE);
-    HWND hwnd = CreateWindowW(L"ChessWindowClass", L"Шахматы", style,
-                              CW_USEDEFAULT, CW_USEDEFAULT,
-                              rc.right - rc.left, rc.bottom - rc.top,
+    int ww = std::min<int>(rc.right - rc.left, work.right - work.left);
+    int wh = std::min<int>(rc.bottom - rc.top, work.bottom - work.top);
+    int wx = work.left + (work.right - work.left - ww) / 2;
+    int wy = work.top + (work.bottom - work.top - wh) / 2;
+    HWND hwnd = CreateWindowW(L"ChessWindowClass", L"Шахматы", style, wx, wy, ww, wh,
                               nullptr, nullptr, hInst, nullptr);
     if (!hwnd) return 0;
 
