@@ -342,11 +342,31 @@ void orderMoves(const Board& b, vector<Move>& moves) {
     });
 }
 
+// Поиск взятий на листьях перебора (борьба с "эффектом горизонта"): позиция с возможным
+// взятием не оценивается статически, а досчитывается взятиями до спокойной позиции.
+// Возвращает оценку с точки зрения стороны, которая ходит (как и negamax).
+int qsearch(const Board& b, bool white, int alpha, int beta) {
+    int stand = evaluate(b);
+    int best = white ? stand : -stand;  // "стоять на месте": не брать ничего
+    if (best >= beta) return best;
+    if (best > alpha) alpha = best;
+    vector<Move> caps;
+    for (const Move& m : legalMoves(b, white))
+        if (b[m.to] != '.') caps.push_back(m);
+    orderMoves(b, caps);
+    for (const Move& m : caps) {
+        int score = -qsearch(applyMove(b, m), !white, -beta, -alpha);
+        if (score > best) best = score;
+        if (best > alpha) alpha = best;
+        if (alpha >= beta) break;
+    }
+    return best;
+}
+
 // Негамакс с альфа-бета отсечением. Возвращает оценку с точки зрения стороны white.
 int negamax(const Board& b, bool white, int depth, int alpha, int beta, int ply) {
-    if (depth == 0) {  // лист перебора: только оценка (быстро)
-        int e = evaluate(b);
-        return white ? e : -e;
+    if (depth == 0) {  // лист перебора: досчитываем взятия
+        return qsearch(b, white, alpha, beta);
     }
     vector<Move> moves = legalMoves(b, white);
     if (moves.empty()) {
@@ -486,18 +506,21 @@ Grade reviewMove(const Board& b, bool white, Move m) {
     int loss = best - played;  // сколько пешечных сотых потеряно по сравнению с лучшим
     int gap = best - second;   // насколько лучший ход лучше второго
 
-    // Жертва: фигура дороже взятой, и после хода её может взять противник.
+    // Жертва: фигура дороже взятой, и её реально может законно взять противник.
+    // (Король не берёт защищённую фигуру, поэтому такой ход жертвой не считается.)
     Board after = applyMove(b, m);
-    vector<Move> enemy;
-    genPseudo(after, !white, enemy);
     bool attacked = false;
-    for (const Move& e : enemy)
+    for (const Move& e : legalMoves(after, !white))
         if (e.to == m.to) { attacked = true; break; }
     int moved = pieceValue(static_cast<char>(toupper(static_cast<unsigned char>(b[m.from]))));
     bool sacrifice = attacked && moved >= victimValue(b[m.to]) + 300;
+    // Как в chess.com: жертва не считается, если позиция и так полностью выиграна.
+    int before = evaluate(b);
+    if (!white) before = -before;
+    bool alreadyWinning = before >= 600;
 
     if (loss <= 5) {
-        if (sacrifice && gap >= 100) return G_BRILLIANT;
+        if (sacrifice && gap >= 100 && !alreadyWinning) return G_BRILLIANT;
         if (gap >= 150) return G_GREAT;
         return G_BEST;
     }
@@ -521,6 +544,7 @@ const int CLIENT_H = 780;
 const int BTN_Y = 15;
 const int BTN_H = 40;
 const UINT_PTR BOT_TIMER_ID = 1;
+const UINT BOT_DELAY_MS = 500;  // бот ходит не раньше чем через полсекунды, чтобы ход игрока был виден
 
 enum Screen { SCREEN_MODE, SCREEN_BOTSETUP, SCREEN_EDITOR, SCREEN_GAME, SCREEN_SETTINGS };
 
@@ -571,6 +595,7 @@ int g_checkSq = -1;           // клетка короля, которому ш�
 Grade g_lastGrade = G_NONE;   // метка последнего хода
 wstring g_reviewText;         // текст метки под доской
 int g_ply = 0;                // сколько ходов сделано в партии
+vector<pair<Board, bool>> g_history;  // все позиции партии (доска, чей ход) для повторов
 bool g_startStandard = true;  // стартовая позиция - обычная (для книги дебютов)
 bool g_promoPending = false;  // ждём выбор фигуры для превращения пешки
 vector<Move> g_promoMoves;    // варианты превращения
@@ -587,6 +612,10 @@ RECT promoRect(int i) {
 Board g_editBoard;
 bool g_editWhite = true;      // кто ходит первым
 int g_palSel = 0;             // выбранная фигура в палитре
+const int PAL_COUNT = 25;     // всего строк в палитре (фигуры и ластик)
+const int PAL_VISIBLE = 12;   // сколько строк видно сразу
+int g_palScroll = 0;          // первая видимая строка палитры
+int g_wheelAcc = 0;           // накопленный поворот колёсика мыши
 wstring g_editMsg;
 
 // ---------- Кнопки ----------
@@ -613,7 +642,8 @@ RECT setupBackButton() { return RECT{190, 560, 490, 600}; }
 RECT backButton() { return RECT{20, BTN_Y, 180, BTN_Y + BTN_H}; }
 RECT newGameButton() { return RECT{480, BTN_Y, 660, BTN_Y + BTN_H}; }
 
-RECT paletteButton(int i) { return RECT{510, 70 + i * 20, 660, 89 + i * 20}; }
+// Кнопка v-й видимой строки палитры (крупнее, чем раньше).
+RECT paletteButton(int v) { return RECT{504, 70 + v * 40, 668, 107 + v * 40}; }
 RECT edClearButton() { return RECT{20, 580, 160, 616}; }
 RECT edStdButton() { return RECT{175, 580, 315, 616}; }
 RECT edTurnButton() { return RECT{330, 580, 500, 616}; }
@@ -649,6 +679,33 @@ void updateStatus() {
         return;
     }
 
+    // Троекратное повторение позиции (с тем же ходящим) - ничья.
+    g_history.push_back({g_board, g_whiteToMove});
+    int repeats = 0;
+    for (const auto& pos : g_history)
+        if (pos.first == g_board && pos.second == g_whiteToMove) repeats++;
+    if (repeats >= 3) {
+        g_gameOver = true;
+        g_status = L"Ничья: троекратное повторение позиции.";
+        return;
+    }
+
+    // Недостаточно материала для мата: только короли и не больше одной лёгкой фигуры.
+    int minors = 0;
+    bool onlyMinors = true;
+    for (char p : g_board) {
+        if (p == '.') continue;
+        char t = static_cast<char>(toupper(static_cast<unsigned char>(p)));
+        if (t == 'K') continue;
+        if (t == 'N' || t == 'B') minors++;
+        else onlyMinors = false;
+    }
+    if (onlyMinors && minors <= 1) {
+        g_gameOver = true;
+        g_status = L"Ничья: недостаточно фигур для мата.";
+        return;
+    }
+
     if (!g_vsBot) {
         g_status = g_whiteToMove ? L"Ход белых" : L"Ход чёрных";
         g_status += (g_checkSq >= 0) ? L". Шах!" : L".";
@@ -675,9 +732,10 @@ void resetGame(HWND hwnd) {
     g_hasSel = false;
     g_selMoves.clear();
     g_gameOver = false;
+    g_history.clear();
     updateStatus();
     if (g_vsBot && !g_gameOver && g_whiteToMove != g_playerWhite)
-        SetTimer(hwnd, BOT_TIMER_ID, 300, nullptr);
+        SetTimer(hwnd, BOT_TIMER_ID, BOT_DELAY_MS, nullptr);
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
@@ -788,7 +846,7 @@ void playHumanMove(HWND hwnd, Move m) {
     g_selMoves.clear();
     g_whiteToMove = !g_whiteToMove;
     updateStatus();
-    if (g_vsBot && !g_gameOver) SetTimer(hwnd, BOT_TIMER_ID, 150, nullptr);
+    if (g_vsBot && !g_gameOver) SetTimer(hwnd, BOT_TIMER_ID, BOT_DELAY_MS, nullptr);
 }
 
 // Клик по клетке доски на игровом экране (sq - индекс клетки в массиве доски).
@@ -826,6 +884,7 @@ void onBoardClick(HWND hwnd, int sq) {
 }
 
 void doBotMove(HWND hwnd) {
+    if (g_gameOver) return;  // защита: у бота нет ходов (мат или пат)
     Move m = botMove(g_board, g_whiteToMove, g_level);
     recordMove(hwnd, g_board, g_whiteToMove, m);
     g_board = applyMove(g_board, m);
@@ -1011,6 +1070,26 @@ void drawAntennae(HDC hdc, RECT rc) {
     DeleteObject(pen);
 }
 
+// Узор хамелеона: тёмные пятнышки на теле и небольшой блик.
+void drawChameleonSkin(HDC hdc, RECT rc, bool white) {
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    auto dot = [&](double fx, double fy, int r, COLORREF color) {
+        int cx = rc.left + static_cast<int>(fx * w), cy = rc.top + static_cast<int>(fy * h);
+        HBRUSH brush = CreateSolidBrush(color);
+        HGDIOBJ oldBrush = SelectObject(hdc, brush);
+        HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+        Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+        SelectObject(hdc, oldPen);
+        SelectObject(hdc, oldBrush);
+        DeleteObject(brush);
+    };
+    COLORREF spot = white ? RGB(110, 180, 80) : RGB(120, 200, 100);
+    dot(0.42, 0.62, 3, spot);
+    dot(0.58, 0.66, 3, spot);
+    dot(0.50, 0.46, 2, spot);
+    dot(0.44, 0.30, 2, white ? RGB(255, 255, 255) : RGB(190, 240, 160));  // блик
+}
+
 // Зелёная аура вокруг хамелеона: два тонких кольца.
 void drawAura(HDC hdc, RECT rc) {
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -1057,10 +1136,12 @@ void drawPiece(HDC hdc, RECT rc, char p, HFONT font) {
     drawText(hdc, shadow, fill, font, RGB(20, 15, 10), fmt);
     // Кузнечик - зелёный: светло-зелёный у белых, тёмно-зелёный у чёрных.
     COLORREF bodyColor = grass ? (white ? RGB(190, 230, 160) : RGB(40, 85, 35))
-                               : (white ? RGB(250, 248, 240) : RGB(45, 42, 40));
+                       : chameleon ? (white ? RGB(205, 240, 170) : RGB(35, 80, 45))
+                       : (white ? RGB(250, 248, 240) : RGB(45, 42, 40));
     drawText(hdc, rc, fill, font, bodyColor, fmt);
     drawText(hdc, rc, outline, font, white ? RGB(40, 30, 20) : RGB(190, 185, 175), fmt);
     if (valkyrie) drawCrown(hdc, rc);
+    if (chameleon) drawChameleonSkin(hdc, rc, white);
     if (grass) drawAntennae(hdc, rc);
     if (centaur) drawCentaurHead(hdc, rc, white);
     if (paladin) drawCross(hdc, rc);
@@ -1176,11 +1257,12 @@ void paintEditor(HDC hdc, const Fonts& f) {
     }
 
     // Палитра.
-    for (int i = 0; i < 25; i++) {
-        RECT rc = paletteButton(i);
+    for (int v = 0; v < PAL_VISIBLE; v++) {
+        int i = g_palScroll + v;
+        RECT rc = paletteButton(v);
         fillRect(hdc, rc, g_palSel == i ? RGB(118, 150, 86) : RGB(80, 76, 72));
-        RECT glyphRc{rc.left, rc.top, rc.left + 36, rc.bottom};
-        RECT nameRc{rc.left + 38, rc.top, rc.right, rc.bottom};
+        RECT glyphRc{rc.left, rc.top, rc.left + 40, rc.bottom};
+        RECT nameRc{rc.left + 42, rc.top, rc.right, rc.bottom};
         if (PALETTE[i] != '.') {
             drawPiece(hdc, glyphRc, PALETTE[i], f.palPiece);
         } else {
@@ -1277,7 +1359,7 @@ void paint(HDC hdc, int w, int h) {
     Fonts f{makeFont(-20, L"Segoe UI"),
             makeFont(-62, L"Segoe UI Symbol"),
             makeFont(-46, L"Segoe UI Symbol"),
-            makeFont(-18, L"Segoe UI Symbol"),
+            makeFont(-28, L"Segoe UI Symbol"),
             makeFont(-24, L"Segoe UI"),
             makeFont(-56, L"Segoe UI", FW_BOLD),
             makeFont(-22, L"Segoe UI"),
@@ -1330,8 +1412,8 @@ void clickBotSetup(HWND hwnd, POINT pt) {
 }
 
 void clickEditor(HWND hwnd, POINT pt, int x, int y) {
-    for (int i = 0; i < 23; i++)
-        if (hit(paletteButton(i), pt)) g_palSel = i;
+    for (int v = 0; v < PAL_VISIBLE; v++)
+        if (hit(paletteButton(v), pt)) g_palSel = g_palScroll + v;
 
     if (hit(edClearButton(), pt)) {
         g_editBoard = emptyBoard();
@@ -1540,6 +1622,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             EndPaint(hwnd, &ps);
             return 0;
         }
+        case WM_MOUSEWHEEL:
+            // Колёсико прокручивает палитру в редакторе (вниз - список вниз).
+            if (g_screen == SCREEN_EDITOR) {
+                g_wheelAcc += GET_WHEEL_DELTA_WPARAM(wp);
+                while (g_wheelAcc <= -WHEEL_DELTA) { g_wheelAcc += WHEEL_DELTA; g_palScroll++; }
+                while (g_wheelAcc >= WHEEL_DELTA) { g_wheelAcc -= WHEEL_DELTA; g_palScroll--; }
+                if (g_palScroll < 0) g_palScroll = 0;
+                if (g_palScroll > PAL_COUNT - PAL_VISIBLE) g_palScroll = PAL_COUNT - PAL_VISIBLE;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_SIZE:
             // Окно изменило размер (растянули или развернули) - перерисовать поле.
             InvalidateRect(hwnd, nullptr, FALSE);
