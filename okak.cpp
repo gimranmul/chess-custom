@@ -80,6 +80,7 @@ int pieceValue(char t) {  // t - заглавная буква фигуры
         case 'J': return 200;   // кузнечик (2 пешки)
         case 'V': return 1200;  // валькирия (около 12 пешек)
         case 'C': return 850;   // кентавр (около 8,5 пешек)
+        case 'H': return 350;   // хамелеон (около 3,5 пешек)
         default:  return 0;  // король
     }
 }
@@ -112,7 +113,7 @@ Board applyMove(const Board& b, Move m) {
     char p = b[m.from];
     nb[m.to] = p;
     nb[m.from] = '.';
-    if (m.promo != 0 && (p == 'P' || p == 'p' || p == 'J' || p == 'j'))
+    if (m.promo != 0 && (p == 'P' || p == 'p' || p == 'J' || p == 'j' || p == 'H' || p == 'h'))
         nb[m.to] = isWhitePiece(p) ? m.promo : static_cast<char>(tolower(static_cast<unsigned char>(m.promo)));
     else if (p == 'P' && m.to / 8 == 0) nb[m.to] = 'Q';
     else if (p == 'p' && m.to / 8 == 7) nb[m.to] = 'q';
@@ -189,10 +190,10 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                     out.push_back({i, nr * 8 + nc});
             }
         }
-        if (t == 'B' || t == 'R' || t == 'Q' || t == 'G' || t == 'V' || t == 'C') {  // скользящие фигуры (пегас - как слон, валькирия - как ферзь)
+        if (t == 'B' || t == 'R' || t == 'Q' || t == 'G' || t == 'V' || t == 'C' || t == 'H') {  // скользящие фигуры (пегас и хамелеон - как слон, валькирия - как ферзь)
             for (int k = 0; k < 8; k++) {
                 bool diagonal = DR_ALL[k] != 0 && DC_ALL[k] != 0;
-                if ((t == 'B' || t == 'G') && !diagonal) continue;
+                if ((t == 'B' || t == 'G' || t == 'H') && !diagonal) continue;
                 if ((t == 'R' || t == 'C') && diagonal) continue;  // ладья и кентавр - только прямо
                 int nr = r + DR_ALL[k], nc = c + DC_ALL[k];
                 while (inside(nr, nc)) {
@@ -207,6 +208,20 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                     nr += DR_ALL[k];
                     nc += DC_ALL[k];
                 }
+            }
+        }
+        if (t == 'H') {  // хамелеон ходит ещё и на одну клетку вперёд, как пешка (без взятия)
+            int dir = white ? -1 : 1;
+            int startRow = white ? 6 : 1;
+            int nr = r + dir;
+            if (inside(nr, c) && b[nr * 8 + c] == '.') {
+                if (nr == 0 || nr == 7) {  // превращение, как у пешки
+                    for (char pr : {'Q', 'R', 'B', 'N'}) out.push_back({i, nr * 8 + c, pr});
+                } else {
+                    out.push_back({i, nr * 8 + c});
+                }
+                if (r == startRow && b[(r + 2 * dir) * 8 + c] == '.')
+                    out.push_back({i, (r + 2 * dir) * 8 + c});
             }
         }
     }
@@ -268,7 +283,8 @@ bool isSquareAttacked(const Board& b, int sq, bool byWhite) {
             if (p != '.') {
                 bool hit = diagonal
                                ? (isKind(p, byWhite, 'B') || isKind(p, byWhite, 'G') ||
-                                  isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V'))
+                                  isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V') ||
+                                  isKind(p, byWhite, 'H'))
                                : (isKind(p, byWhite, 'R') || isKind(p, byWhite, 'C') ||
                                   isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V'));
                 if (hit) return true;
@@ -519,14 +535,14 @@ int g_selW = 0, g_selH = 0;   // выбранное разрешение (для
 
 const wchar_t* LEVEL_NAMES[3] = {L"Лёгкий", L"Средний", L"Трудный"};
 
-// Палитра редактора: 12 фигур и ластик ('.').
-const char PALETTE[23] = {'K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J',
-                          'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', '.'};
-const wchar_t* PALETTE_NAMES[23] = {
+// Палитра редактора: фигуры обеих сторон и ластик ('.').
+const char PALETTE[25] = {'K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J', 'H',
+                          'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', 'h', '.'};
+const wchar_t* PALETTE_NAMES[25] = {
     L"Белый король", L"Белый ферзь", L"Белая ладья", L"Белый слон", L"Белый конь", L"Белая пешка",
-    L"Белый пегас", L"Белая валькирия", L"Белый кентавр", L"Белый паладин", L"Белый кузнечик",
+    L"Белый пегас", L"Белая валькирия", L"Белый кентавр", L"Белый паладин", L"Белый кузнечик", L"Белый хамелеон",
     L"Чёрный король", L"Чёрный ферзь", L"Чёрная ладья", L"Чёрный слон", L"Чёрный конь", L"Чёрная пешка",
-    L"Чёрный пегас", L"Чёрная валькирия", L"Чёрный кентавр", L"Чёрный паладин", L"Чёрный кузнечик",
+    L"Чёрный пегас", L"Чёрная валькирия", L"Чёрный кентавр", L"Чёрный паладин", L"Чёрный кузнечик", L"Чёрный хамелеон",
     L"Ластик"};
 
 Screen g_screen = SCREEN_MODE;
@@ -597,7 +613,7 @@ RECT setupBackButton() { return RECT{190, 560, 490, 600}; }
 RECT backButton() { return RECT{20, BTN_Y, 180, BTN_Y + BTN_H}; }
 RECT newGameButton() { return RECT{480, BTN_Y, 660, BTN_Y + BTN_H}; }
 
-RECT paletteButton(int i) { return RECT{510, 70 + i * 22, 660, 91 + i * 22}; }
+RECT paletteButton(int i) { return RECT{510, 70 + i * 20, 660, 89 + i * 20}; }
 RECT edClearButton() { return RECT{20, 580, 160, 616}; }
 RECT edStdButton() { return RECT{175, 580, 315, 616}; }
 RECT edTurnButton() { return RECT{330, 580, 500, 616}; }
@@ -995,6 +1011,24 @@ void drawAntennae(HDC hdc, RECT rc) {
     DeleteObject(pen);
 }
 
+// Зелёная аура вокруг хамелеона: два тонких кольца.
+void drawAura(HDC hdc, RECT rc) {
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    const struct { double inset; COLORREF color; } rings[] = {
+        {0.04, RGB(150, 235, 120)},
+        {0.12, RGB(90, 200, 70)}};
+    for (const auto& ring : rings) {
+        HPEN pen = CreatePen(PS_SOLID, 2, ring.color);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        int dx = static_cast<int>(ring.inset * w), dy = static_cast<int>(ring.inset * h);
+        Ellipse(hdc, rc.left + dx, rc.top + dy, rc.right - dx, rc.bottom - dy);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+    SelectObject(hdc, oldBrush);
+}
+
 // Фигура с объёмом: тень, заливка и контур.
 // Белые - светлая заливка с тёмным контуром, чёрные - тёмная заливка с серым контуром.
 // Пегас (G) рисуется как конь с крыльями.
@@ -1007,7 +1041,8 @@ void drawPiece(HDC hdc, RECT rc, char p, HFONT font) {
     bool centaur = (upper == 'C');
     bool paladin = (upper == 'A');
     bool grass = (upper == 'J');
-    char base = grass ? 'P' : ((pegasus || valkyrie || paladin) ? 'N' : (centaur ? 'R' : upper));  // внешний вид
+    bool chameleon = (upper == 'H');
+    char base = grass ? 'P' : chameleon ? 'B' : ((pegasus || valkyrie || paladin) ? 'N' : (centaur ? 'R' : upper));  // внешний вид
     // Заливка - закрашенный символ фигуры, контур - контурный символ.
     const wchar_t* fill = pieceGlyph(static_cast<char>(tolower(static_cast<unsigned char>(base))));
     const wchar_t* outline = pieceGlyph(base);
@@ -1015,6 +1050,7 @@ void drawPiece(HDC hdc, RECT rc, char p, HFONT font) {
 
     if (pegasus) drawWings(hdc, rc, white);
     if (grass) drawLegs(hdc, rc);
+    if (chameleon) drawAura(hdc, rc);
 
     RECT shadow = rc;
     OffsetRect(&shadow, 2, 3);
@@ -1140,7 +1176,7 @@ void paintEditor(HDC hdc, const Fonts& f) {
     }
 
     // Палитра.
-    for (int i = 0; i < 23; i++) {
+    for (int i = 0; i < 25; i++) {
         RECT rc = paletteButton(i);
         fillRect(hdc, rc, g_palSel == i ? RGB(118, 150, 86) : RGB(80, 76, 72));
         RECT glyphRc{rc.left, rc.top, rc.left + 36, rc.bottom};
