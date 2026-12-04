@@ -83,6 +83,7 @@ int pieceValue(char t) {  // t - заглавная буква фигуры
         case 'C': return 850;   // кентавр (около 8,5 пешек)
         case 'H': return 350;   // хамелеон (около 3,5 пешек)
         case 'M': return 250;   // командир отряда (2,5 пешки)
+        case 'Y': return 150;   // обратная пешка (1,5 пешки)
         default:  return 0;  // король
     }
 }
@@ -212,6 +213,22 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                 }
             }
         }
+        if (t == 'Y') {  // обратная пешка: ходит на одну клетку по диагонали (в любую сторону),
+                         // а бьёт только по диагонали вперёд
+            int fwd = white ? -1 : 1;
+            for (int dr = -1; dr <= 1; dr += 2) {
+                for (int dc = -1; dc <= 1; dc += 2) {
+                    int nr = r + dr, nc = c + dc;
+                    if (!inside(nr, nc)) continue;
+                    char target = b[nr * 8 + nc];
+                    if (target == '.') {
+                        out.push_back({i, nr * 8 + nc});
+                    } else if (dr == fwd && isWhitePiece(target) != white) {
+                        out.push_back({i, nr * 8 + nc});
+                    }
+                }
+            }
+        }
         if (t == 'H') {  // хамелеон ходит ещё и на одну клетку вперёд, как пешка (без взятия)
             int dir = white ? -1 : 1;
             int startRow = white ? 6 : 1;
@@ -253,7 +270,8 @@ bool isSquareAttacked(const Board& b, int sq, bool byWhite) {
     if (inside(pr, 0)) {
         for (int dc = -1; dc <= 1; dc += 2) {
             int pc = c + dc;
-            if (inside(pr, pc) && (isKind(b[pr * 8 + pc], byWhite, 'P') || isKind(b[pr * 8 + pc], byWhite, 'J')))
+            if (inside(pr, pc) && (isKind(b[pr * 8 + pc], byWhite, 'P') || isKind(b[pr * 8 + pc], byWhite, 'J') ||
+                                   isKind(b[pr * 8 + pc], byWhite, 'Y')))
                 return true;
         }
     }
@@ -563,15 +581,15 @@ int g_selW = 0, g_selH = 0;   // выбранное разрешение (для
 const wchar_t* LEVEL_NAMES[3] = {L"Лёгкий", L"Средний", L"Трудный"};
 
 // Палитра редактора: фигуры обеих сторон и ластик ('.').
-const char PALETTE[27] = {'K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J', 'H', 'M',
-                          'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', 'h', 'm', '.'};
-const wchar_t* PALETTE_NAMES[27] = {
+const char PALETTE[29] = {'K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J', 'H', 'M', 'Y',
+                          'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', 'h', 'm', 'y', '.'};
+const wchar_t* PALETTE_NAMES[29] = {
     L"Белый король", L"Белый ферзь", L"Белая ладья", L"Белый слон", L"Белый конь", L"Белая пешка",
     L"Белый пегас", L"Белая валькирия", L"Белый кентавр", L"Белый паладин", L"Белый кузнечик", L"Белый хамелеон",
-    L"Белый командир",
+    L"Белый командир", L"Белая обр. пешка",
     L"Чёрный король", L"Чёрный ферзь", L"Чёрная ладья", L"Чёрный слон", L"Чёрный конь", L"Чёрная пешка",
     L"Чёрный пегас", L"Чёрная валькирия", L"Чёрный кентавр", L"Чёрный паладин", L"Чёрный кузнечик", L"Чёрный хамелеон",
-    L"Чёрный командир",
+    L"Чёрный командир", L"Чёрная обр. пешка",
     L"Ластик"};
 
 Screen g_screen = SCREEN_MODE;
@@ -617,7 +635,7 @@ RECT promoRect(int i) {
 Board g_editBoard;
 bool g_editWhite = true;      // кто ходит первым
 int g_palSel = 0;             // выбранная фигура в палитре
-const int PAL_COUNT = 27;     // всего строк в палитре (фигуры и ластик)
+const int PAL_COUNT = 29;     // всего строк в палитре (фигуры и ластик)
 const int PAL_VISIBLE = 12;   // сколько строк видно сразу
 int g_palScroll = 0;          // первая видимая строка палитры
 int g_wheelAcc = 0;           // накопленный поворот колёсика мыши
@@ -1098,6 +1116,21 @@ void drawCommanderStar(HDC hdc, RECT rc) {
     DeleteObject(brush);
 }
 
+// Вопросительный знак на голове обратной пешки (вместо звёздочки командира).
+void drawQuestionMark(HDC hdc, RECT rc) {
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    int cx = rc.left + w / 2, cy = rc.top + static_cast<int>(0.22 * h);
+    HFONT font = CreateFontW(-static_cast<int>(0.42 * h), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    const UINT fmt = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+    RECT shadow{cx - w / 4 + 1, cy - h / 4 + 1, cx + w / 4 + 1, cy + h / 4 + 1};
+    RECT mark{cx - w / 4, cy - h / 4, cx + w / 4, cy + h / 4};
+    drawText(hdc, shadow, L"?", font, RGB(20, 20, 60), fmt);
+    drawText(hdc, mark, L"?", font, RGB(40, 120, 235), fmt);
+    DeleteObject(font);
+}
+
 // Узор хамелеона: тёмные пятнышки на теле и небольшой блик.
 void drawChameleonSkin(HDC hdc, RECT rc, bool white) {
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -1150,7 +1183,8 @@ void drawPiece(HDC hdc, RECT rc, char p, HFONT font) {
     bool grass = (upper == 'J');
     bool chameleon = (upper == 'H');
     bool commander = (upper == 'M');
-    char base = (grass || commander) ? 'P' : chameleon ? 'B' : ((pegasus || valkyrie || paladin) ? 'N' : (centaur ? 'R' : upper));  // внешний вид
+    bool reversePawn = (upper == 'Y');
+    char base = (grass || commander || reversePawn) ? 'P' : chameleon ? 'B' : ((pegasus || valkyrie || paladin) ? 'N' : (centaur ? 'R' : upper));  // внешний вид
     // Заливка - закрашенный символ фигуры, контур - контурный символ.
     const wchar_t* fill = pieceGlyph(static_cast<char>(tolower(static_cast<unsigned char>(base))));
     const wchar_t* outline = pieceGlyph(base);
@@ -1172,6 +1206,7 @@ void drawPiece(HDC hdc, RECT rc, char p, HFONT font) {
     if (valkyrie) drawCrown(hdc, rc);
     if (chameleon) drawChameleonSkin(hdc, rc, white);
     if (commander) drawCommanderStar(hdc, rc);
+    if (reversePawn) drawQuestionMark(hdc, rc);
     if (grass) drawAntennae(hdc, rc);
     if (centaur) drawCentaurHead(hdc, rc, white);
     if (paladin) drawCross(hdc, rc);
