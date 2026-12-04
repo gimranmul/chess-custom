@@ -116,7 +116,8 @@ Board applyMove(const Board& b, Move m) {
     char p = b[m.from];
     nb[m.to] = p;
     nb[m.from] = '.';
-    if (m.promo != 0 && (p == 'P' || p == 'p' || p == 'J' || p == 'j' || p == 'H' || p == 'h'))
+    if (m.promo != 0 && (p == 'P' || p == 'p' || p == 'J' || p == 'j' || p == 'H' || p == 'h' ||
+                         p == 'Y' || p == 'y' || p == 'M' || p == 'm'))
         nb[m.to] = isWhitePiece(p) ? m.promo : static_cast<char>(tolower(static_cast<unsigned char>(m.promo)));
     else if (p == 'P' && m.to / 8 == 0) nb[m.to] = 'Q';
     else if (p == 'p' && m.to / 8 == 7) nb[m.to] = 'q';
@@ -132,6 +133,15 @@ void addPawnMove(vector<Move>& out, int from, int to, bool grasshopper) {
         } else {
             for (char pr : {'Q', 'R', 'B', 'N'}) out.push_back({from, to, pr});
         }
+    } else {
+        out.push_back({from, to});
+    }
+}
+
+// Ход фигуры, которая может превращаться (обратная пешка, командир): на последней горизонтали - выбор фигуры.
+void addPromotingMove(vector<Move>& out, int from, int to) {
+    if (to / 8 == 0 || to / 8 == 7) {
+        for (char pr : {'Q', 'R', 'B', 'N'}) out.push_back({from, to, pr});
     } else {
         out.push_back({from, to});
     }
@@ -180,8 +190,10 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                 int nr = r + DR_ALL[k], nc = c + DC_ALL[k];
                 if (!inside(nr, nc)) continue;
                 char target = b[nr * 8 + nc];
-                if (target == '.' || isWhitePiece(target) != white)
-                    out.push_back({i, nr * 8 + nc});
+                if (target == '.' || isWhitePiece(target) != white) {
+                    if (t == 'M') addPromotingMove(out, i, nr * 8 + nc);
+                    else out.push_back({i, nr * 8 + nc});
+                }
             }
         }
         if (t == 'A') {  // паладин ходит ещё и как король (на соседнюю клетку)
@@ -218,11 +230,11 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
             int fwd = white ? -1 : 1;
             int nr = r + fwd;
             if (inside(nr, c) && b[nr * 8 + c] != '.' && isWhitePiece(b[nr * 8 + c]) != white)
-                out.push_back({i, nr * 8 + c});
+                addPromotingMove(out, i, nr * 8 + c);
             for (int dc = -1; dc <= 1; dc += 2) {
                 int nc = c + dc;
                 if (inside(nr, nc) && b[nr * 8 + nc] == '.')
-                    out.push_back({i, nr * 8 + nc});
+                    addPromotingMove(out, i, nr * 8 + nc);
             }
         }
         if (t == 'H') {  // хамелеон ходит ещё и на одну клетку вперёд, как пешка (без взятия)
@@ -1607,14 +1619,14 @@ void drawCapturedPanel(HDC hdc, RECT rc, const wchar_t* title, vector<char> piec
     roundRect(hdc, rc, RGB(44, 40, 36), RGB(96, 80, 56), 18);
     HFONT head = makeFont(-22, L"Segoe UI", FW_BOLD);
     HFONT small = makeFont(-17, L"Segoe UI");
-    HFONT glyph = makeFont(-40, L"Segoe UI Symbol");
+    HFONT glyph = makeFont(-80, L"Segoe UI Symbol");
     RECT tr{rc.left + 14, rc.top + 10, rc.right - 14, rc.top + 40};
     drawText(hdc, tr, title, head, RGB(240, 217, 181), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     std::sort(pieces.begin(), pieces.end(), [](char a, char b) {
         return victimValue(a) > victimValue(b);
     });
-    const int cell = 56;
+    const int cell = 112;
     int cols = std::max(1, static_cast<int>(rc.right - rc.left - 20) / cell);
     for (size_t i = 0; i < pieces.size(); i++) {
         int x = rc.left + 10 + (static_cast<int>(i) % cols) * cell;
