@@ -68,6 +68,7 @@ const int KNIGHT_PST[64] = {
 mt19937 rng(random_device{}());
 
 bool isWhitePiece(char p) { return p >= 'A' && p <= 'Z'; }
+bool isWall(char p) { return p == 'W' || p == 'w'; }  // стена: её не берут пешки, кузнечик через неё не прыгает
 bool inside(int r, int c) { return r >= 0 && r < 8 && c >= 0 && c < 8; }
 
 int pieceValue(char t) {  // t - заглавная буква фигуры
@@ -84,6 +85,7 @@ int pieceValue(char t) {  // t - заглавная буква фигуры
         case 'H': return 350;   // хамелеон (около 3,5 пешек)
         case 'M': return 250;   // командир отряда (2,5 пешки)
         case 'Y': return 150;   // обратная пешка (1,5 пешки)
+        case 'W': return 150;   // стена (1,5 пешки)
         default:  return 0;  // король
     }
 }
@@ -165,7 +167,7 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                 addPawnMove(out, i, nr * 8 + c, grass);
                 if (r == startRow && b[(r + 2 * dir) * 8 + c] == '.')
                     out.push_back({i, (r + 2 * dir) * 8 + c});
-            } else if (grass && inside(nr, c) && inside(r + 2 * dir, c) &&
+            } else if (grass && inside(nr, c) && inside(r + 2 * dir, c) && !isWall(b[nr * 8 + c]) &&
                        b[(r + 2 * dir) * 8 + c] == '.') {
                 // Кузнечик: через одну фигуру на пути перепрыгивает на две клетки.
                 addPawnMove(out, i, (r + 2 * dir) * 8 + c, grass);
@@ -174,7 +176,7 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                 int nc = c + dc;
                 if (!inside(nr, nc)) continue;
                 char target = b[nr * 8 + nc];
-                if (target != '.' && isWhitePiece(target) != white)
+                if (target != '.' && isWhitePiece(target) != white && !isWall(target))
                     addPawnMove(out, i, nr * 8 + nc, grass);
             }
         } else if (t == 'N' || t == 'G' || t == 'V' || t == 'C' || t == 'A') {  // конь (пегас, валькирия, кентавр и паладин тоже ходят как конь)
@@ -205,10 +207,11 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                     out.push_back({i, nr * 8 + nc});
             }
         }
-        if (t == 'B' || t == 'R' || t == 'Q' || t == 'G' || t == 'V' || t == 'C' || t == 'H') {  // скользящие фигуры (пегас и хамелеон - как слон, валькирия - как ферзь)
+        if (t == 'B' || t == 'R' || t == 'Q' || t == 'G' || t == 'V' || t == 'C' || t == 'H' || t == 'W') {  // скользящие фигуры (пегас и хамелеон - как слон, валькирия - как ферзь, стена - по горизонтали)
             for (int k = 0; k < 8; k++) {
                 bool diagonal = DR_ALL[k] != 0 && DC_ALL[k] != 0;
                 if ((t == 'B' || t == 'G' || t == 'H') && !diagonal) continue;
+                if (t == 'W' && DR_ALL[k] != 0) continue;  // стена ходит только влево и вправо
                 if ((t == 'R' || t == 'C') && diagonal) continue;  // ладья и кентавр - только прямо
                 int nr = r + DR_ALL[k], nc = c + DC_ALL[k];
                 while (inside(nr, nc)) {
@@ -229,7 +232,7 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                          // бьёт на одну клетку прямо вперёд
             int fwd = white ? -1 : 1;
             int nr = r + fwd;
-            if (inside(nr, c) && b[nr * 8 + c] != '.' && isWhitePiece(b[nr * 8 + c]) != white)
+            if (inside(nr, c) && b[nr * 8 + c] != '.' && isWhitePiece(b[nr * 8 + c]) != white && !isWall(b[nr * 8 + c]))
                 addPromotingMove(out, i, nr * 8 + c);
             for (int dc = -1; dc <= 1; dc += 2) {
                 int nc = c + dc;
@@ -319,7 +322,8 @@ bool isSquareAttacked(const Board& b, int sq, bool byWhite) {
                                   isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V') ||
                                   isKind(p, byWhite, 'H'))
                                : (isKind(p, byWhite, 'R') || isKind(p, byWhite, 'C') ||
-                                  isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V'));
+                                  isKind(p, byWhite, 'Q') || isKind(p, byWhite, 'V') ||
+                                  (DR_ALL[k] == 0 && isKind(p, byWhite, 'W')));
                 if (hit) return true;
                 break;
             }
@@ -593,15 +597,15 @@ int g_selW = 0, g_selH = 0;   // выбранное разрешение (для
 const wchar_t* LEVEL_NAMES[3] = {L"Лёгкий", L"Средний", L"Трудный"};
 
 // Палитра редактора: фигуры обеих сторон и ластик ('.').
-const char PALETTE[29] = {'K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J', 'H', 'M', 'Y',
-                          'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', 'h', 'm', 'y', '.'};
-const wchar_t* PALETTE_NAMES[29] = {
+const char PALETTE[31] = {'K', 'Q', 'R', 'B', 'N', 'P', 'G', 'V', 'C', 'A', 'J', 'H', 'M', 'Y', 'W',
+                          'k', 'q', 'r', 'b', 'n', 'p', 'g', 'v', 'c', 'a', 'j', 'h', 'm', 'y', 'w', '.'};
+const wchar_t* PALETTE_NAMES[31] = {
     L"Белый король", L"Белый ферзь", L"Белая ладья", L"Белый слон", L"Белый конь", L"Белая пешка",
     L"Белый пегас", L"Белая валькирия", L"Белый кентавр", L"Белый паладин", L"Белый кузнечик", L"Белый хамелеон",
-    L"Белый командир", L"Белая обр. пешка",
+    L"Белый командир", L"Белая обр. пешка", L"Белая стена",
     L"Чёрный король", L"Чёрный ферзь", L"Чёрная ладья", L"Чёрный слон", L"Чёрный конь", L"Чёрная пешка",
     L"Чёрный пегас", L"Чёрная валькирия", L"Чёрный кентавр", L"Чёрный паладин", L"Чёрный кузнечик", L"Чёрный хамелеон",
-    L"Чёрный командир", L"Чёрная обр. пешка",
+    L"Чёрный командир", L"Чёрная обр. пешка", L"Чёрная стена",
     L"Ластик"};
 
 Screen g_screen = SCREEN_MODE;
@@ -649,7 +653,7 @@ RECT promoRect(int i) {
 Board g_editBoard;
 bool g_editWhite = true;      // кто ходит первым
 int g_palSel = 0;             // выбранная фигура в палитре
-const int PAL_COUNT = 29;     // всего строк в палитре (фигуры и ластик)
+const int PAL_COUNT = 31;     // всего строк в палитре (фигуры и ластик)
 const int PAL_VISIBLE = 12;   // сколько строк видно сразу
 int g_palScroll = 0;          // первая видимая строка палитры
 int g_wheelAcc = 0;           // накопленный поворот колёсика мыши
@@ -1190,8 +1194,41 @@ void drawAura(HDC hdc, RECT rc) {
 // Фигура с объёмом: тень, заливка и контур.
 // Белые - светлая заливка с тёмным контуром, чёрные - тёмная заливка с серым контуром.
 // Пегас (G) рисуется как конь с крыльями.
+// Стена: ряды кирпичей (светлые у белых, тёмные у чёрных).
+void drawWall(HDC hdc, RECT rc, bool white) {
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    COLORREF brick = white ? RGB(226, 214, 190) : RGB(86, 76, 66);
+    COLORREF edge = white ? RGB(60, 48, 34) : RGB(20, 16, 12);
+    HBRUSH brush = CreateSolidBrush(brick);
+    HPEN pen = CreatePen(PS_SOLID, 2, edge);
+    HGDIOBJ oldBrush = SelectObject(hdc, brush);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    const int rows = 4;
+    int x0 = rc.left + static_cast<int>(0.06 * w), x1 = rc.left + static_cast<int>(0.94 * w);
+    int y0 = rc.top + static_cast<int>(0.18 * h), y1 = rc.top + static_cast<int>(0.86 * h);
+    int rowH = (y1 - y0) / rows;
+    int brickW = (x1 - x0) / 2;
+    for (int r = 0; r < rows; r++) {
+        int top = y0 + r * rowH, bottom = top + rowH;
+        int shift = (r % 2 == 0) ? 0 : brickW / 2;  // соседние ряды сдвинуты, как кирпичи
+        for (int b = -1; b < 2; b++) {
+            int bl = std::max(x0, x0 + shift + b * brickW);
+            int br = std::min(x1, x0 + shift + (b + 1) * brickW);
+            if (br > bl) Rectangle(hdc, bl, top, br, bottom);
+        }
+    }
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
 void drawPiece(HDC hdc, RECT rc, char p, HFONT font) {
     if (p == '.') return;
+    if (isWall(p)) {
+        drawWall(hdc, rc, isWhitePiece(p));
+        return;
+    }
     bool white = isWhitePiece(p);
     char upper = static_cast<char>(toupper(static_cast<unsigned char>(p)));
     bool pegasus = (upper == 'G');
