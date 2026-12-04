@@ -192,7 +192,8 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                 int nr = r + DR_ALL[k], nc = c + DC_ALL[k];
                 if (!inside(nr, nc)) continue;
                 char target = b[nr * 8 + nc];
-                if (target == '.' || isWhitePiece(target) != white) {
+                // Командир не ломает стену (стену берут только фигуры, отличные от пешек и командира).
+                if (target == '.' || (isWhitePiece(target) != white && !(t == 'M' && isWall(target)))) {
                     if (t == 'M') addPromotingMove(out, i, nr * 8 + nc);
                     else out.push_back({i, nr * 8 + nc});
                 }
@@ -301,11 +302,13 @@ bool isSquareAttacked(const Board& b, int sq, bool byWhite) {
             return true;
     }
 
-    // Король (соседние клетки).
+    // Король (соседние клетки). Командир бьёт соседние клетки, кроме стены.
+    bool wallHere = isWall(b[sq]);
     for (int k = 0; k < 8; k++) {
         int nr = r + DR_ALL[k], nc = c + DC_ALL[k];
-        if (inside(nr, nc) && (isKind(b[nr * 8 + nc], byWhite, 'K') || isKind(b[nr * 8 + nc], byWhite, 'A') ||
-                               isKind(b[nr * 8 + nc], byWhite, 'M')))
+        if (!inside(nr, nc)) continue;
+        if (isKind(b[nr * 8 + nc], byWhite, 'K') || isKind(b[nr * 8 + nc], byWhite, 'A') ||
+            (!wallHere && isKind(b[nr * 8 + nc], byWhite, 'M')))
             return true;
     }
 
