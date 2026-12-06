@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -245,6 +247,8 @@ class ChessView(context: Context) : View(context) {
     private var liveVersion = -1
     private var liveReadyCreator = false
     private var liveReadyJoiner = false
+    // Ошибка проверки доски при "Готово": сервер сбрасывает готовность у обоих, а сообщение должно остаться видимым.
+    private var liveError = ""
     private var editEach = false       // каждый ставит свою половину
     private var editZoneWhite = true   // чья половина доски у этого игрока
 
@@ -407,168 +411,6 @@ class ChessView(context: Context) : View(context) {
         text(c, r, label, 20f, Color.WHITE)
     }
 
-    private fun polygon(c: Canvas, pts: List<FloatArray>, fillColor: Int, strokeColor: Int, stroke: Float = 1f) {
-        val path = Path()
-        path.moveTo(pts[0][0], pts[0][1])
-        for (i in 1 until pts.size) path.lineTo(pts[i][0], pts[i][1])
-        path.close()
-        paint.style = Paint.Style.FILL
-        paint.color = fillColor
-        c.drawPath(path, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = stroke
-        paint.color = strokeColor
-        c.drawPath(path, paint)
-    }
-
-    private fun line(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, color: Int, width: Float) {
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = width
-        paint.color = color
-        c.drawLine(x1, y1, x2, y2, paint)
-    }
-
-    // Крылья пегаса: два крыла, оба смотрят вверх-вправо, туда же, где грива.
-    private fun drawWings(c: Canvas, r: Rect, white: Boolean) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        fun pt(fx: Double, fy: Double) = floatArrayOf(r.left + (fx * w).toFloat(), r.top + (fy * h).toFloat())
-        val wing = arrayOf(
-            doubleArrayOf(0.50, 0.52), doubleArrayOf(0.64, 0.26), doubleArrayOf(0.94, 0.03),
-            doubleArrayOf(0.84, 0.22), doubleArrayOf(0.97, 0.25), doubleArrayOf(0.83, 0.40),
-            doubleArrayOf(0.91, 0.46), doubleArrayOf(0.70, 0.60), doubleArrayOf(0.56, 0.64))
-        val far = wing.map { pt(it[0] - 0.10, it[1] + 0.04) }
-        val near = wing.map { pt(it[0], it[1]) }
-        polygon(c, far,
-                if (white) rgb(206, 200, 186) else rgb(55, 55, 60),
-                if (white) rgb(60, 50, 40) else rgb(190, 190, 190))
-        polygon(c, near,
-                if (white) rgb(246, 244, 236) else rgb(96, 96, 104),
-                if (white) rgb(60, 50, 40) else rgb(190, 190, 190))
-        val f1 = pt(0.62, 0.44); val f2 = pt(0.84, 0.20)
-        val f3 = pt(0.66, 0.50); val f4 = pt(0.90, 0.38)
-        line(c, f1[0], f1[1], f2[0], f2[1], if (white) rgb(60, 50, 40) else rgb(190, 190, 190), 1f)
-        line(c, f3[0], f3[1], f4[0], f4[1], if (white) rgb(60, 50, 40) else rgb(190, 190, 190), 1f)
-    }
-
-    // Золотая корона валькирии над головой коня.
-    private fun drawCrown(c: Canvas, r: Rect) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        val crown = arrayOf(
-            doubleArrayOf(0.34, 0.24), doubleArrayOf(0.34, 0.10), doubleArrayOf(0.45, 0.18),
-            doubleArrayOf(0.53, 0.02), doubleArrayOf(0.61, 0.18), doubleArrayOf(0.72, 0.10),
-            doubleArrayOf(0.72, 0.24))
-        polygon(c, crown.map { floatArrayOf(r.left + (it[0] * w).toFloat(), r.top + (it[1] * h).toFloat()) },
-                rgb(232, 186, 60), rgb(110, 70, 10))
-    }
-
-    // Голова коня над башней ладьи (кентавр).
-    private fun drawCentaurHead(c: Canvas, r: Rect, white: Boolean) {
-        val h = r.height()
-        val head = rectOf(r.left, r.top - (h * 0.10f).toInt(), r.right, r.top + (h * 0.52f).toInt())
-        val size = h * 0.5f
-        text(c, head, glyph('n'), size, if (white) rgb(250, 248, 240) else rgb(45, 42, 40))
-        text(c, head, glyph('N'), size, if (white) rgb(40, 30, 20) else rgb(190, 185, 175))
-    }
-
-    // Золотой крест на голове паладина.
-    private fun drawCross(c: Canvas, r: Rect) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        val cross = arrayOf(
-            doubleArrayOf(0.495, 0.02), doubleArrayOf(0.545, 0.02), doubleArrayOf(0.545, 0.08),
-            doubleArrayOf(0.59, 0.08), doubleArrayOf(0.59, 0.13), doubleArrayOf(0.545, 0.13),
-            doubleArrayOf(0.545, 0.22), doubleArrayOf(0.495, 0.22), doubleArrayOf(0.495, 0.13),
-            doubleArrayOf(0.45, 0.13), doubleArrayOf(0.45, 0.08), doubleArrayOf(0.495, 0.08))
-        polygon(c, cross.map { floatArrayOf(r.left + (it[0] * w).toFloat(), r.top + (it[1] * h).toFloat()) },
-                rgb(235, 200, 80), rgb(90, 60, 10))
-    }
-
-    // Лапки кузнечика по бокам пешки (рисуются под фигурой).
-    private fun drawLegs(c: Canvas, r: Rect) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        fun pt(fx: Double, fy: Double) = floatArrayOf(r.left + (fx * w).toFloat(), r.top + (fy * h).toFloat())
-        val leg = arrayOf(
-            doubleArrayOf(0.40, 0.66), doubleArrayOf(0.18, 0.72), doubleArrayOf(0.06, 0.82),
-            doubleArrayOf(0.16, 0.92), doubleArrayOf(0.24, 0.90), doubleArrayOf(0.16, 0.84),
-            doubleArrayOf(0.28, 0.76), doubleArrayOf(0.44, 0.80))
-        polygon(c, leg.map { pt(it[0], it[1]) }, rgb(110, 170, 60), rgb(30, 60, 20))
-        polygon(c, leg.map { pt(1.0 - it[0], it[1]) }, rgb(110, 170, 60), rgb(30, 60, 20))
-    }
-
-    // Усики кузнечика на голове.
-    private fun drawAntennae(c: Canvas, r: Rect) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        fun pt(fx: Double, fy: Double) = floatArrayOf(r.left + (fx * w).toFloat(), r.top + (fy * h).toFloat())
-        val a1 = pt(0.42, 0.24); val a2 = pt(0.30, 0.04)
-        val b1 = pt(0.58, 0.24); val b2 = pt(0.70, 0.04)
-        line(c, a1[0], a1[1], a2[0], a2[1], rgb(30, 60, 20), 2f)
-        line(c, b1[0], b1[1], b2[0], b2[1], rgb(30, 60, 20), 2f)
-    }
-
-    // Красная звёздочка на голове командира отряда.
-    private fun drawCommanderStar(c: Canvas, r: Rect) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        val cx = r.left + 0.5f * w
-        val cy = r.top + 0.22f * h
-        val outer = 0.13f * h
-        val inner = outer * 0.45f
-        val pts = (0 until 10).map { i ->
-            val rad = if (i % 2 == 0) outer else inner
-            val ang = (-PI / 2 + i * PI / 5).toFloat()
-            floatArrayOf(cx + rad * cos(ang), cy + rad * sin(ang))
-        }
-        polygon(c, pts, rgb(220, 30, 30), rgb(90, 0, 0))
-    }
-
-    // Вопросительный знак на голове обратной пешки (вместо звёздочки командира).
-    private fun drawQuestionMark(c: Canvas, r: Rect) {
-        val w = r.width()
-        val h = r.height()
-        val cx = r.left + w / 2
-        val cy = r.top + (0.22f * h).toInt()
-        val size = 0.42f * h
-        val half = w / 4
-        val shadow = rectOf(cx - half + 1, cy - h / 4 + 1, cx + half + 1, cy + h / 4 + 1)
-        val mark = rectOf(cx - half, cy - h / 4, cx + half, cy + h / 4)
-        text(c, shadow, "?", size, rgb(20, 20, 60), bold = true)
-        text(c, mark, "?", size, rgb(40, 120, 235), bold = true)
-    }
-
-    // Узор хамелеона: тёмные пятнышки на теле и небольшой блик.
-    private fun drawChameleonSkin(c: Canvas, r: Rect, white: Boolean) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        fun dot(fx: Float, fy: Float, rad: Float, color: Int) {
-            paint.style = Paint.Style.FILL
-            paint.color = color
-            c.drawCircle(r.left + fx * w, r.top + fy * h, rad, paint)
-        }
-        val spot = if (white) rgb(110, 180, 80) else rgb(120, 200, 100)
-        dot(0.42f, 0.62f, 3f, spot)
-        dot(0.58f, 0.66f, 3f, spot)
-        dot(0.50f, 0.46f, 2f, spot)
-        dot(0.44f, 0.30f, 2f, if (white) Color.WHITE else rgb(190, 240, 160))  // блик
-    }
-
-    // Зелёная аура вокруг хамелеона: два тонких кольца.
-    private fun drawAura(c: Canvas, r: Rect) {
-        val w = r.width().toFloat()
-        val h = r.height().toFloat()
-        for ((inset, color) in listOf(0.04f to rgb(150, 235, 120), 0.12f to rgb(90, 200, 70))) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2f
-            paint.color = color
-            val dx = inset * w
-            val dy = inset * h
-            c.drawOval(RectF(r.left + dx, r.top + dy, r.right - dx, r.bottom - dy), paint)
-        }
-    }
-
     // Стена: ряды кирпичей (светлые у белых, тёмные у чёрных).
     private fun drawWall(c: Canvas, r: Rect, white: Boolean) {
         val w = r.width().toFloat()
@@ -603,17 +445,403 @@ class ChessView(context: Context) : View(context) {
         }
     }
 
-    // Фигура без контрастной обводки: мягкая тень и закрашенный символ цвета стороны.
+    // ---------------- Векторные фигуры (те же, что в версии для Windows) ----------------
+    // Каждая фигура рисуется в условном квадрате 100x100: тень на полу, контур, заливка с градиентом
+    // (блик слева, тень справа) и мелкие детали. Особые фигуры имеют свой цвет (валькирия красная,
+    // пегас жёлтый, кентавр голубой, паладин фиолетовый), а сторону показывает деталь: корона, крылья, крест.
+
+    private fun argb(r: Int, g: Int, b: Int, a: Int = 255): Int = Color.argb(a, r, g, b)
+
+    // pct > 0 - осветлить к белому, pct < 0 - затемнить к чёрному.
+    private fun shade(c: Int, pct: Int): Int {
+        fun f(v: Int): Int = if (pct > 0) v + (255 - v) * pct / 100 else v + v * pct / 100
+        return Color.argb(Color.alpha(c), f(Color.red(c)), f(Color.green(c)), f(Color.blue(c)))
+    }
+
+    private fun newPath(s: MutableList<Path>): Path {
+        val p = Path()
+        s.add(p)
+        return p
+    }
+
+    private fun addEllipse(s: MutableList<Path>, x: Float, y: Float, w: Float, h: Float) {
+        newPath(s).addOval(RectF(x, y, x + w, y + h), Path.Direction.CW)
+    }
+
+    private fun addPolyF(s: MutableList<Path>, xy: FloatArray) {
+        val p = newPath(s)
+        p.moveTo(xy[0], xy[1])
+        var i = 2
+        while (i + 1 < xy.size) {
+            p.lineTo(xy[i], xy[i + 1])
+            i += 2
+        }
+        p.close()
+    }
+
+    private fun addPoly(s: MutableList<Path>, vararg xy: Int) {
+        addPolyF(s, FloatArray(xy.size) { xy[it].toFloat() })
+    }
+
+    private fun addRoundRect(s: MutableList<Path>, x: Float, y: Float, w: Float, h: Float, r: Float) {
+        newPath(s).addRoundRect(RectF(x, y, x + w, y + h), r, r, Path.Direction.CW)
+    }
+
+    // Колоколообразное тело: сверху шириной 2*top, снизу 2*bot, на высоте y0..y1.
+    private fun addBell(s: MutableList<Path>, y0: Float, y1: Float, top: Float, bot: Float, bulge: Float) {
+        val p = newPath(s)
+        val yc = y0 + (y1 - y0) * 0.55f
+        val y2 = yc + (y1 - yc) * 0.35f
+        p.moveTo(50 - top, y0)
+        p.cubicTo(50 - top, yc, 50 - bot + bulge, y2, 50 - bot, y1)
+        p.lineTo(50 + bot, y1)
+        p.cubicTo(50 + bot - bulge, y2, 50 + top, yc, 50 + top, y0)
+        p.close()
+    }
+
+    private fun addBase(s: MutableList<Path>) {
+        addRoundRect(s, 21f, 80f, 58f, 12f, 4f)
+        addRoundRect(s, 26f, 74f, 48f, 9f, 3f)
+    }
+
+    // Контур (двойной толщины, половина скрыта заливкой), диагональный градиент и
+    // «цилиндрическое» освещение: блик слева, тень справа.
+    private fun paintShape(c: Canvas, shapes: List<Path>, base: Int, edge: Int, pw: Float, white: Boolean) {
+        if (shapes.isEmpty()) return
+        val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+        pen.style = Paint.Style.STROKE
+        pen.strokeWidth = pw * 2
+        pen.strokeJoin = Paint.Join.ROUND
+        pen.color = edge
+        val all = RectF()
+        val b = RectF()
+        var first = true
+        for (p in shapes) {
+            c.drawPath(p, pen)
+            p.computeBounds(b, true)
+            if (first) { all.set(b); first = false } else all.union(b)
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fillPaint.style = Paint.Style.FILL
+        fillPaint.shader = LinearGradient(all.left, all.top, all.right, all.bottom,
+            shade(base, if (white) 14 else 40), shade(base, if (white) -20 else -32), Shader.TileMode.CLAMP)
+        val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        lightPaint.style = Paint.Style.FILL
+        lightPaint.shader = LinearGradient(all.left, 0f, all.right, 0f,
+            intArrayOf(argb(0, 0, 0, 40), argb(255, 255, 255, if (white) 120 else 80), argb(255, 255, 255, 0),
+                       argb(0, 0, 0, 0), argb(0, 0, 0, 70)),
+            floatArrayOf(0f, 0.26f, 0.48f, 0.62f, 1f), Shader.TileMode.CLAMP)
+        for (p in shapes) {
+            c.drawPath(p, fillPaint)
+            c.save()
+            c.clipPath(p)
+            c.drawRect(all.left - 2, all.top - 2, all.right + 2, all.bottom + 2, lightPaint)
+            c.restore()
+        }
+    }
+
+    private fun vLine(c: Canvas, color: Int, w: Float, x1: Float, y1: Float, x2: Float, y2: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = w
+        p.color = color
+        p.strokeCap = Paint.Cap.ROUND
+        c.drawLine(x1, y1, x2, y2, p)
+    }
+
+    private fun vDot(c: Canvas, color: Int, cx: Float, cy: Float, r: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.style = Paint.Style.FILL
+        p.color = color
+        c.drawCircle(cx, cy, r, p)
+    }
+
+    private fun vCurve(c: Canvas, color: Int, w: Float, x1: Float, y1: Float, x2: Float, y2: Float,
+                       x3: Float, y3: Float, x4: Float, y4: Float) {
+        val path = Path()
+        path.moveTo(x1, y1)
+        path.cubicTo(x2, y2, x3, y3, x4, y4)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = w
+        p.color = color
+        p.strokeCap = Paint.Cap.ROUND
+        c.drawPath(path, p)
+    }
+
+    private fun pawnShape(s: MutableList<Path>) {
+        addEllipse(s, 37f, 14f, 26f, 26f)
+        addBell(s, 36f, 80f, 8f, 24f, 2f)
+        addRoundRect(s, 31f, 34f, 38f, 8f, 4f)
+        addBase(s)
+    }
+
+    private fun bishopShape(s: MutableList<Path>) {
+        val h = newPath(s)  // митра
+        h.moveTo(50f, 7f)
+        h.cubicTo(62f, 15f, 67f, 28f, 62f, 39f)
+        h.cubicTo(58f, 47f, 42f, 47f, 38f, 39f)
+        h.cubicTo(33f, 28f, 38f, 15f, 50f, 7f)
+        h.close()
+        addEllipse(s, 45.5f, 1.5f, 9f, 9f)
+        addBell(s, 42f, 80f, 8f, 24f, 2f)
+        addRoundRect(s, 31f, 41f, 38f, 8f, 4f)
+        addBase(s)
+    }
+
+    private fun rookShape(s: MutableList<Path>) {
+        addPoly(s, 28, 10, 28, 26, 34, 32, 36, 62, 30, 72, 30, 78, 70, 78, 70, 72, 64, 62,
+                66, 32, 72, 26, 72, 10, 60, 10, 60, 19, 56, 19, 56, 10, 44, 10,
+                44, 19, 40, 19, 40, 10)
+        addRoundRect(s, 29f, 24f, 42f, 7f, 3f)
+        addBase(s)
+    }
+
+    private fun queenShape(s: MutableList<Path>) {
+        addPoly(s, 26, 24, 32, 44, 38, 18, 44, 42, 50, 14, 56, 42, 62, 18, 68, 44, 74, 24, 70, 56, 30, 56)
+        for (x in floatArrayOf(26f, 38f, 50f, 62f, 74f)) {
+            val y = if (x == 50f) 12f else if (x == 38f || x == 62f) 16f else 22f
+            addEllipse(s, x - 4.5f, y - 4.5f, 9f, 9f)
+        }
+        addBell(s, 52f, 80f, 18f, 24f, 1f)
+        addRoundRect(s, 29f, 52f, 42f, 8f, 4f)
+        addBase(s)
+    }
+
+    private fun kingShape(s: MutableList<Path>) {
+        addPoly(s, 46, 1, 54, 1, 54, 7, 61, 7, 61, 14, 54, 14, 54, 24, 46, 24, 46, 14, 39, 14, 39, 7, 46, 7)
+        val d = newPath(s)  // купол
+        d.moveTo(33f, 50f)
+        d.cubicTo(28f, 32f, 40f, 22f, 50f, 22f)
+        d.cubicTo(60f, 22f, 72f, 32f, 67f, 50f)
+        d.close()
+        addBell(s, 48f, 80f, 16f, 24f, 2f)
+        addRoundRect(s, 29f, 47f, 42f, 8f, 4f)
+        addBase(s)
+    }
+
+    // Конь, смотрит влево: плавный профиль головы и шеи (без подставки).
+    private fun knightBody(s: MutableList<Path>) {
+        val p = newPath(s)
+        p.moveTo(27f, 78f)
+        p.lineTo(31f, 70f)
+        p.cubicTo(34f, 60f, 44f, 58f, 45f, 48f)   // грудь и передняя линия шеи
+        p.cubicTo(40f, 48f, 33f, 54f, 27f, 57f)   // нижняя челюсть
+        p.cubicTo(20f, 60f, 15f, 54f, 19f, 47f)   // морда
+        p.cubicTo(22f, 40f, 29f, 36f, 34f, 27f)   // лоб
+        p.cubicTo(36f, 20f, 37f, 14f, 38f, 6f)    // к уху
+        p.cubicTo(44f, 9f, 47f, 12f, 50f, 16f)    // ухо
+        p.cubicTo(66f, 18f, 76f, 36f, 77f, 56f)   // загривок и спина
+        p.cubicTo(78f, 66f, 75f, 72f, 75f, 78f)
+        p.close()
+    }
+
+    private fun knightShape(s: MutableList<Path>) {
+        knightBody(s)
+        addBase(s)
+    }
+
+    private fun knightDetails(c: Canvas, edge: Int, pw: Float) {
+        vDot(c, edge, 33.5f, 31.5f, 2.8f)                       // глаз
+        vDot(c, argb(255, 255, 255, 200), 34.2f, 30.6f, 0.9f)
+        vDot(c, edge, 20.5f, 51f, 1.5f)                         // ноздря
+        vLine(c, edge, pw * 0.7f, 22f, 57f, 29f, 55f)           // рот
+        vCurve(c, edge, pw * 0.8f, 44f, 18f, 58f, 22f, 66f, 36f, 67f, 52f)  // грива
+        vCurve(c, edge, pw * 0.8f, 41f, 26f, 52f, 30f, 58f, 40f, 58f, 52f)
+    }
+
+    // Крылья пегаса: дальнее темнее и смещено, ближнее светлее, с перьями.
+    private fun drawWingsShape(c: Canvas, white: Boolean, pw: Float, nearPass: Boolean) {
+        val wing = intArrayOf(50, 52, 64, 26, 94, 3, 84, 22, 97, 25, 83, 40, 91, 46, 70, 60, 56, 64)
+        val far = IntArray(wing.size) { i -> if (i % 2 == 0) wing[i] - 10 else wing[i] + 4 }
+        val nearC = if (white) argb(250, 250, 246) else argb(46, 46, 52)
+        val farC = if (white) argb(206, 204, 196) else argb(24, 24, 28)
+        val edge = if (white) argb(52, 46, 40) else argb(12, 12, 14)
+        val a = ArrayList<Path>()
+        val b = ArrayList<Path>()
+        addPoly(a, *far)
+        addPoly(b, *wing)
+        if (!nearPass) {
+            paintShape(c, a, farC, edge, pw, white)
+            return
+        }
+        paintShape(c, b, nearC, edge, pw, white)
+        val feather = if (white) argb(150, 146, 138) else argb(120, 120, 130)
+        vLine(c, feather, pw * 0.7f, 62f, 44f, 84f, 20f)
+        vLine(c, feather, pw * 0.7f, 66f, 50f, 90f, 38f)
+    }
+
+    private fun drawCrownShape(c: Canvas, white: Boolean, pw: Float) {
+        val s = ArrayList<Path>()
+        addPoly(s, 28, 22, 28, 8, 39, 15, 47, 1, 55, 15, 66, 8, 66, 22)
+        paintShape(c, s, if (white) argb(250, 250, 246) else argb(30, 30, 34), argb(70, 20, 20), pw, white)
+    }
+
+    private fun drawCrossShape(c: Canvas, white: Boolean, pw: Float) {
+        val s = ArrayList<Path>()
+        addPoly(s, 48, -2, 56, -2, 56, 4, 63, 4, 63, 11, 56, 11, 56, 24, 48, 24, 48, 11, 41, 11, 41, 4, 48, 4)
+        paintShape(c, s, if (white) argb(250, 250, 246) else argb(30, 30, 34), argb(50, 15, 80), pw, white)
+    }
+
+    private fun drawLegsShape(c: Canvas, base: Int, edge: Int, pw: Float, white: Boolean) {
+        val leg = floatArrayOf(0.40f, 0.66f, 0.18f, 0.72f, 0.06f, 0.82f, 0.16f, 0.92f,
+                               0.24f, 0.90f, 0.16f, 0.84f, 0.28f, 0.76f, 0.44f, 0.80f)
+        val l = FloatArray(leg.size) { leg[it] * 100f }
+        val r = FloatArray(leg.size) { i -> if (i % 2 == 0) (1f - leg[i]) * 100f else leg[i] * 100f }
+        val s = ArrayList<Path>()
+        addPolyF(s, l)
+        addPolyF(s, r)
+        paintShape(c, s, base, edge, pw, white)
+    }
+
+    private fun drawStar(c: Canvas, cx: Float, cy: Float, outer: Float, fill: Int, edge: Int) {
+        val path = Path()
+        for (i in 0 until 10) {
+            val rad = if (i % 2 == 0) outer else outer * 0.45f
+            val ang = (-PI / 2 + i * PI / 5).toFloat()
+            val x = cx + rad * cos(ang)
+            val y = cy + rad * sin(ang)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.style = Paint.Style.FILL
+        p.color = fill
+        c.drawPath(path, p)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 1.2f
+        p.strokeJoin = Paint.Join.ROUND
+        p.color = edge
+        c.drawPath(path, p)
+    }
+
+    private fun drawQuestion(c: Canvas) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.typeface = Typeface.DEFAULT_BOLD
+        p.textSize = 30f
+        p.textAlign = Paint.Align.CENTER
+        val fm = p.fontMetrics
+        val dy = -(fm.ascent + fm.descent) / 2f
+        p.color = argb(20, 20, 60)
+        c.drawText("?", 51f, 29f + dy, p)
+        p.color = argb(60, 140, 245)
+        c.drawText("?", 50f, 28f + dy, p)
+    }
+
+    private fun drawAuraRings(c: Canvas) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 2.2f
+        p.color = argb(150, 235, 120)
+        c.drawOval(RectF(3f, 3f, 97f, 97f), p)
+        p.color = argb(90, 200, 70)
+        c.drawOval(RectF(10f, 10f, 90f, 90f), p)
+    }
+
+    // Рисует фигуру в ячейке w x h (пиксели), начало координат - левый верхний угол ячейки.
+    private fun renderPiece(c: Canvas, p: Char, w: Float, h: Float) {
+        val white = isWhitePiece(p)
+        val up = p.uppercaseChar()
+        val side = minOf(w, h) * 0.94f
+        c.translate((w - side) / 2, (h - side) / 2)
+        c.scale(side / 100, side / 100)
+        val pw = maxOf(2f, 130f / side)  // видимая толщина контура в условных единицах
+
+        // Базовые цвета стороны.
+        var base = if (white) argb(247, 245, 238) else argb(70, 68, 68)
+        var edge = if (white) argb(52, 46, 40) else argb(14, 14, 14)
+        when (up) {
+            'V' -> { base = argb(214, 48, 48); edge = argb(84, 14, 14) }          // красная
+            'G' -> { base = argb(244, 202, 48); edge = argb(110, 80, 10) }        // жёлтый
+            'C' -> {                                                              // голубой
+                base = if (white) argb(140, 200, 255) else argb(30, 80, 172)
+                edge = if (white) argb(30, 70, 130) else argb(8, 28, 78)
+            }
+            'A' -> { base = argb(150, 74, 202); edge = argb(58, 18, 92) }         // фиолетовый
+            'J' -> { base = if (white) argb(176, 228, 136) else argb(40, 96, 42); edge = argb(22, 54, 22) }
+            'H' -> { base = if (white) argb(204, 240, 168) else argb(36, 86, 50); edge = argb(20, 52, 26) }
+        }
+
+        // Мелкие детали (прорезь слона): на чёрных обычных фигурах светлые.
+        val plainBlack = !white && "KQRBNPMY".indexOf(up) >= 0
+        val detail = if (plainBlack) argb(210, 210, 210) else edge
+
+        // Тень на полу.
+        val floor = Paint(Paint.ANTI_ALIAS_FLAG)
+        floor.style = Paint.Style.FILL
+        floor.color = argb(0, 0, 0, 55)
+        c.drawOval(RectF(16f, 85f, 84f, 94f), floor)
+
+        val s = ArrayList<Path>()
+        when (up) {
+            'K' -> { kingShape(s); paintShape(c, s, base, edge, pw, white) }
+            'Q' -> { queenShape(s); paintShape(c, s, base, edge, pw, white) }
+            'R' -> { rookShape(s); paintShape(c, s, base, edge, pw, white) }
+            'B' -> {
+                bishopShape(s); paintShape(c, s, base, edge, pw, white)
+                vLine(c, detail, pw * 0.9f, 46f, 35f, 56f, 20f)
+            }
+            'N' -> { knightShape(s); paintShape(c, s, base, edge, pw, white); knightDetails(c, detail, pw) }
+            'P', 'M', 'Y' -> { pawnShape(s); paintShape(c, s, base, edge, pw, white) }
+            'G' -> {
+                drawWingsShape(c, white, pw, false)
+                knightShape(s); paintShape(c, s, base, edge, pw, white); knightDetails(c, edge, pw)
+                drawWingsShape(c, white, pw, true)
+            }
+            'V' -> {
+                knightShape(s); paintShape(c, s, base, edge, pw, white); knightDetails(c, edge, pw)
+                c.save(); c.translate(-1f, 0f); drawCrownShape(c, white, pw); c.restore()
+            }
+            'A' -> {
+                knightShape(s); paintShape(c, s, base, edge, pw, white); knightDetails(c, edge, pw)
+                c.save(); c.translate(-8f, 4f); drawCrossShape(c, white, pw); c.restore()
+            }
+            'C' -> {
+                // Кентавр: голова коня над башней.
+                addPoly(s, 30, 54, 70, 54, 72, 70, 80, 80, 80, 91, 20, 91, 20, 80, 28, 70)
+                addPoly(s, 26, 50, 74, 50, 74, 58, 26, 58)
+                paintShape(c, s, base, edge, pw, white)
+                c.save()
+                c.translate(19.6f, 1.0f)
+                c.scale(0.64f, 0.64f)
+                val horse = ArrayList<Path>()
+                knightBody(horse)  // без собственной подставки
+                paintShape(c, horse, base, edge, pw / 0.64f * 0.8f, white)
+                knightDetails(c, edge, pw / 0.64f * 0.8f)
+                c.restore()
+            }
+            'J' -> {
+                drawLegsShape(c, base, edge, pw, white)
+                pawnShape(s); paintShape(c, s, base, edge, pw, white)
+                vLine(c, edge, pw, 45f, 20f, 32f, 3f)
+                vLine(c, edge, pw, 55f, 20f, 68f, 3f)
+            }
+            'H' -> {
+                drawAuraRings(c)
+                bishopShape(s); paintShape(c, s, base, edge, pw, white)
+                vLine(c, edge, pw * 0.9f, 45f, 36f, 56f, 20f)
+                val spot = if (white) argb(110, 180, 80) else argb(120, 200, 100)
+                vDot(c, spot, 44f, 66f, 3.4f)
+                vDot(c, spot, 57f, 70f, 3.4f)
+                vDot(c, spot, 50f, 56f, 2.6f)
+            }
+        }
+        if (up == 'M') drawStar(c, 50f, 28f, 11f, argb(224, 32, 32), argb(90, 0, 0))
+        if (up == 'Y') drawQuestion(c)
+    }
+
     // Картинка фигуры рисуется один раз и потом берётся из кэша (тяжёлые фигуры тормозили при перерисовке).
     private fun drawPiece(c: Canvas, r: Rect, p: Char, size: Float) {
         if (p == '.') return
         val w = r.width()
         val h = r.height()
         if (w <= 0 || h <= 0) return
-        val key = "$p|$w|$h|$size"
+        val key = "$p|$w|$h"
         val bmp = pieceCache[key] ?: run {
             val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            drawPieceDirect(Canvas(b), Rect(0, 0, w, h), p, size)
+            val bc = Canvas(b)
+            if (isWall(p)) drawWall(bc, Rect(0, 0, w, h), isWhitePiece(p))
+            else renderPiece(bc, p, w.toFloat(), h.toFloat())
             if (pieceCache.size > 400) pieceCache.clear()
             pieceCache[key] = b
             b
@@ -621,52 +849,6 @@ class ChessView(context: Context) : View(context) {
         c.drawBitmap(bmp, r.left.toFloat(), r.top.toFloat(), null)
     }
 
-    private fun drawPieceDirect(c: Canvas, r: Rect, p: Char, size: Float) {
-        if (isWall(p)) {
-            drawWall(c, r, isWhitePiece(p))
-            return
-        }
-        val white = isWhitePiece(p)
-        val upper = p.uppercaseChar()
-        val pegasus = upper == 'G'
-        val valkyrie = upper == 'V'
-        val centaur = upper == 'C'
-        val paladin = upper == 'A'
-        val grass = upper == 'J'
-        val chameleon = upper == 'H'
-        val commander = upper == 'M'
-        val reversePawn = upper == 'Y'
-        val base = when {
-            grass || commander || reversePawn -> 'P'
-            chameleon -> 'B'
-            pegasus || valkyrie || paladin -> 'N'
-            centaur -> 'R'
-            else -> upper
-        }
-        val fillGlyph = glyph(base.lowercaseChar())
-
-        if (pegasus) drawWings(c, r, white)
-        if (grass) drawLegs(c, r)
-        if (chameleon) drawAura(c, r)
-
-        val shadow = Rect(r)
-        shadow.offset(1, 2)
-        text(c, shadow, fillGlyph, size, rgb(90, 80, 70))
-        // Кузнечик - зелёный: светло-зелёный у белых, тёмно-зелёный у чёрных.
-        val body = when {
-            grass -> if (white) rgb(190, 230, 160) else rgb(40, 85, 35)
-            chameleon -> if (white) rgb(205, 240, 170) else rgb(35, 80, 45)
-            else -> if (white) rgb(250, 248, 240) else rgb(45, 42, 40)
-        }
-        text(c, r, fillGlyph, size, body)
-        if (valkyrie) drawCrown(c, r)
-        if (chameleon) drawChameleonSkin(c, r, white)
-        if (commander) drawCommanderStar(c, r)
-        if (reversePawn) drawQuestionMark(c, r)
-        if (grass) drawAntennae(c, r)
-        if (centaur) drawCentaurHead(c, r, white)
-        if (paladin) drawCross(c, r)
-    }
 
     private fun drawBadge(c: Canvas, cell: Rect, g: Grade) {
         val rad = 14
@@ -745,8 +927,10 @@ class ChessView(context: Context) : View(context) {
         }
 
         // Палитра: видно 12 строк, остальные - прокруткой пальцем.
+        val pal = palIndices()
         for (v in 0 until PAL_VISIBLE) {
-            val i = palScroll + v
+            if (palScroll + v >= pal.size) break
+            val i = pal[palScroll + v]
             val rc = paletteButton(v)
             fill(c, rc, if (palSel == i) rgb(118, 150, 86) else rgb(80, 76, 72))
             val glyphRc = rectOf(rc.left, rc.top, rc.left + 40, rc.bottom)
@@ -770,7 +954,7 @@ class ChessView(context: Context) : View(context) {
             button(c, edWithFriendButton(), "Играть вдвоём", true)
         }
 
-        text(c, rectOf(20, 680, 660, 720), editMsg, 22f, rgb(255, 220, 120), Align.LEFT)
+        text(c, rectOf(20, 680, 660, 720), editMsg, 19f, rgb(255, 220, 120), Align.LEFT)
     }
 
     private fun paintGame(c: Canvas) {
@@ -1593,7 +1777,7 @@ class ChessView(context: Context) : View(context) {
         val ready = o.optJSONObject("ready")
         liveReadyCreator = ready?.optBoolean("creator", false) ?: false
         liveReadyJoiner = ready?.optBoolean("joiner", false) ?: false
-        editMsg = liveMessage()
+        editMsg = if (liveError.isNotEmpty()) liveError else liveMessage()
     }
 
     private fun enterLive(o: JSONObject, side: String) {
@@ -1604,10 +1788,11 @@ class ChessView(context: Context) : View(context) {
         editEach = o.str("mode") == "each"
         val creatorWhite = o.str("creatorColor") == "white"
         editZoneWhite = if (side == "creator") creatorWhite else !creatorWhite
-        palSel = 0
+        palSel = palIndices().first()
         palScroll = 0
         onlineMsg = ""
         editBoard = emptyBoard()
+        liveError = ""
         applyLive(o)
         screen = Screen.EDITOR
         startPolling()
@@ -1635,6 +1820,7 @@ class ChessView(context: Context) : View(context) {
 
     private fun sendLiveEdit(json: String) {
         if (!live) return
+        liveError = ""
         Net.call("POST", "rooms/$liveId/edit", json) { r ->
             if (expired(r)) return@call
             when {
@@ -1655,6 +1841,7 @@ class ChessView(context: Context) : View(context) {
             return
         }
         val body = if (liveMineReady()) "{\"ready\":false}" else "{\"ready\":true}"
+        liveError = ""
         Net.call("POST", "rooms/$liveId/ready", body) { r ->
             if (expired(r)) return@call
             when {
@@ -1668,7 +1855,11 @@ class ChessView(context: Context) : View(context) {
                     }
                 }
                 r.status == 404 -> liveClosed()
-                else -> editMsg = Net.errorText(r, "Не удалось отметить готовность.")
+                else -> {
+                    // Например, неверная расстановка: сервер сбросил готовность у обоих, причину показываем и держим.
+                    liveError = Net.errorText(r, "Не удалось отметить готовность.")
+                    editMsg = liveError
+                }
             }
             refresh()
         }
@@ -2329,16 +2520,23 @@ class ChessView(context: Context) : View(context) {
         return true
     }
 
+    // Палитра: в режиме "каждый свою половину" только фигуры своего цвета и ластик (как в версии для Windows).
+    private fun palIndices(): List<Int> {
+        val filter = live && editEach
+        return PALETTE.indices.filter { !filter || PALETTE[it] == '.' || isWhitePiece(PALETTE[it]) == editZoneWhite }
+    }
+
     // Прокрутка палитры: каждые 40 логических пикселей сдвигают список на одну строку.
+    // Палец вниз - список едет вниз (видны строки выше), палец вверх - вниз по списку.
     private fun scrollPalette(dy: Float) {
-        val maxScroll = PALETTE.size - PAL_VISIBLE
+        val maxScroll = maxOf(0, palIndices().size - PAL_VISIBLE)
         palDrag += dy
         while (palDrag >= PAL_ROW) {
-            if (palScroll < maxScroll) palScroll++
+            if (palScroll > 0) palScroll--
             palDrag -= PAL_ROW
         }
         while (palDrag <= -PAL_ROW) {
-            if (palScroll > 0) palScroll--
+            if (palScroll < maxScroll) palScroll++
             palDrag += PAL_ROW
         }
         invalidate()
@@ -2416,7 +2614,10 @@ class ChessView(context: Context) : View(context) {
     }
 
     private fun clickEditor(x: Int, y: Int) {
-        for (v in 0 until PAL_VISIBLE) if (paletteButton(v).contains(x, y)) palSel = palScroll + v
+        val pal = palIndices()
+        for (v in 0 until PAL_VISIBLE) {
+            if (palScroll + v < pal.size && paletteButton(v).contains(x, y)) palSel = pal[palScroll + v]
+        }
 
         if (live) {
             when {

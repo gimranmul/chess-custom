@@ -790,6 +790,8 @@ string g_liveId, g_liveSide;       // комната и сторона: "creator
 string g_liveCreator, g_liveJoiner;  // ники создателя и соперника ("" - соперника ещё нет)
 int g_liveVersion = -1;            // версия состояния комнаты (растёт на сервере)
 bool g_liveReadyCreator = false, g_liveReadyJoiner = false;
+// Ошибка проверки доски при "Готово": сервер сбрасывает готовность у обоих, а сообщение должно остаться видимым.
+wstring g_liveError;
 
 // ---------- Кнопки ----------
 RECT modeButton(int i) { return RECT{140, 190 + i * 70, 540, 240 + i * 70}; }  // 0 бот, 1 вдвоём, 2 кастом, 3 настройки, 4 онлайн
@@ -3517,7 +3519,7 @@ void applyLive(const string& body) {
     if (rp == string::npos) rp = 0;
     g_liveReadyCreator = jsonBool(body, "creator", false, rp);
     g_liveReadyJoiner = jsonBool(body, "joiner", false, rp);
-    g_editMsg = liveMessage();
+    g_editMsg = g_liveError.empty() ? liveMessage() : g_liveError;
 }
 
 void enterLive(HWND hwnd, const string& body, const string& side) {
@@ -3533,6 +3535,7 @@ void enterLive(HWND hwnd, const string& body, const string& side) {
     g_palScroll = 0;
     g_onlineMsg.clear();
     g_editBoard = emptyBoard();
+    g_liveError.clear();
     SetTimer(hwnd, CHAT_TIMER_ID, CHAT_POLL_MS, nullptr);  // чат комнаты: сообщения и значок
     applyLive(body);
     g_screen = SCREEN_EDITOR;
@@ -3564,6 +3567,7 @@ void livePoll(HWND hwnd) {
 // Отправка правки доски (ops) или смены цвета хода на сервер.
 void sendLiveEdit(HWND hwnd, const string& json) {
     if (!g_live) return;
+    g_liveError.clear();
     HttpReply r = httpCall(L"POST", "/api/rooms/" + g_liveId + "/edit", g_token, json);
     if (expired(r)) { stopLive(hwnd); return; }
     if (r.status == 200) applyLive(r.body);
@@ -3575,6 +3579,7 @@ void sendLiveEdit(HWND hwnd, const string& json) {
 void toggleReadyLive(HWND hwnd) {
     if (!g_live) return;
     if (g_liveJoiner.empty()) { g_editMsg = L"Ждём соперника."; return; }
+    g_liveError.clear();
     HttpReply r = httpCall(L"POST", "/api/rooms/" + g_liveId + "/ready", g_token,
                            liveMineReady() ? "{\"ready\":false}" : "{\"ready\":true}");
     if (expired(r)) { stopLive(hwnd); return; }
@@ -3585,7 +3590,9 @@ void toggleReadyLive(HWND hwnd) {
     } else if (r.status == 404) {
         liveClosed(hwnd);
     } else {
-        g_editMsg = errorText(r, L"Не удалось отметить готовность.");
+        // Например, неверная расстановка: сервер сбросил готовность у обоих, причину показываем и держим.
+        g_liveError = errorText(r, L"Не удалось отметить готовность.");
+        g_editMsg = g_liveError;
     }
 }
 
