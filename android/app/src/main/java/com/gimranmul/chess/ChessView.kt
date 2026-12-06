@@ -2100,12 +2100,29 @@ class ChessView(context: Context) : View(context) {
 
     private fun wantsKeyboard(): Boolean = screen == Screen.AUTH || screen == Screen.CHAT || adminOpen
 
+    // Какое поле сейчас принимает ввод (-1 - никакое). При смене поля клавиатура должна начать ввод заново,
+    // иначе она продолжает собирать текст прошлого поля и дописывает его в новое (ник - в пароль).
+    private var lastKbField = -1
+
+    private fun activeField(): Int = when {
+        adminOpen -> 100 + adminField
+        screen == Screen.AUTH -> authField
+        screen == Screen.CHAT -> 200
+        else -> -1
+    }
+
     private fun updateKeyboard() {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
         if (wantsKeyboard()) {
             requestFocus()
+            val field = activeField()
+            if (field != lastKbField) {
+                lastKbField = field
+                imm.restartInput(this)
+            }
             imm.showSoftInput(this, 0)
         } else {
+            lastKbField = -1
             imm.hideSoftInputFromWindow(windowToken, 0)
         }
     }
