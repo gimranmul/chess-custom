@@ -2144,12 +2144,35 @@ class ChessView(context: Context) : View(context) {
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT
         outAttrs.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         return object : BaseInputConnection(this, true) {
+            // Текст, который IME ещё собирает (подчёркнутый). Gboard вводит буквы именно так,
+            // поэтому без этого символы до полей не доходят.
+            private var composing = ""
+
+            // Заменяет незавершённый текст в поле на новый (удаляем старый, пишем новый).
+            private fun replaceComposing(newText: String) {
+                repeat(composing.length) { handleTextChar('\b') }
+                newText.forEach { handleTextChar(it) }
+                composing = newText
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                replaceComposing(text?.toString() ?: "")
+                return true
+            }
+
+            override fun finishComposingText(): Boolean {
+                composing = ""
+                return true
+            }
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                text?.forEach { handleTextChar(it) }
+                replaceComposing(text?.toString() ?: "")
+                composing = ""
                 return true
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                composing = ""
                 repeat(minOf(beforeLength, 40)) { handleTextChar('\b') }
                 return true
             }
@@ -2165,6 +2188,9 @@ class ChessView(context: Context) : View(context) {
             }
         }
     }
+
+    // Нужно, чтобы IME считал экран текстовым и подключал InputConnection (без этого клавиатура может не появиться).
+    override fun onCheckIsTextEditor(): Boolean = wantsKeyboard()
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (wantsKeyboard() && keyToText(event)) return true
