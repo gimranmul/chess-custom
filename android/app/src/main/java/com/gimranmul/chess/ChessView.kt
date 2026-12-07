@@ -161,7 +161,11 @@ private fun adminControlButton() = rectOf(360, 364, 620, 410)
 private fun adminResultButton() = rectOf(60, 466, 400, 512)
 private fun adminEndButton() = rectOf(420, 466, 620, 512)
 
-private val ADMIN_PIECES = "KQRBNPAVCMJHGY"
+private val ADMIN_PIECES = "KQRBNPAVCMJHGYW"
+// Названия выдаваемых фигур (по порядку ADMIN_PIECES), переводятся через I18n.
+private val ADMIN_PIECE_NAMES = arrayOf("Король", "Ферзь", "Ладья", "Слон", "Конь", "Пешка", "Паладин",
+                                        "Валькирия", "Кентавр", "Командир", "Кузнечик", "Хамелеон",
+                                        "Пегас", "Обратная пешка", "Стена")
 private val ADMIN_RESULTS = arrayOf("draw", "white", "black")
 private val ADMIN_RESULT_NAMES = arrayOf("Итог: ничья", "Итог: победа белых", "Итог: победа чёрных")
 
@@ -408,8 +412,20 @@ class ChessView(context: Context) : View(context) {
                   if (selected) rgb(62, 88, 40) else rgb(54, 50, 46), 14f)
         val light = rectOf(r.left + 10, r.top + 3, r.right - 10, r.top + 7)
         roundRect(c, light, if (selected) rgb(158, 192, 118) else rgb(128, 120, 111), null, 4f)
-        text(c, r, label, 20f, Color.WHITE)
+        text(c, r, label, fitSize(label, 20f, r.width() - 24f), Color.WHITE)
     }
+
+    // Размер подписи: уменьшаем, если длинная строка не влезает в кнопку.
+    private fun fitSize(label: String, max: Float, width: Float): Float {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.textSize = max
+        val w = p.measureText(I18n.t(label))
+        return if (w <= width || w <= 0f) max else max * width / w
+    }
+
+    // Подпись выбранной фигуры в админке: "Фигура: Ферзь (Q)".
+    private fun adminPieceLabel(): String =
+        I18n.t("Фигура: ") + I18n.t(ADMIN_PIECE_NAMES[adminPiece]) + " (" + ADMIN_PIECES[adminPiece] + ")"
 
     // Стена: ряды кирпичей (светлые у белых, тёмные у чёрных).
     private fun drawWall(c: Canvas, r: Rect, white: Boolean) {
@@ -1095,7 +1111,7 @@ class ChessView(context: Context) : View(context) {
         // Недостаточно материала для мата: только короли и не больше одной лёгкой фигуры.
         var minors = 0
         var onlyMinors = true
-        for (p in board) {
+        for (p in board.take(64)) {  // слот 64 - взятие на проходе, это не фигура
             if (p == '.') continue
             val t = p.uppercaseChar()
             if (t == 'K') continue
@@ -1217,7 +1233,8 @@ class ChessView(context: Context) : View(context) {
     // Оценка хода в фоне. Пока она считается, интерфейс не зависает.
     private fun recordMove(b: Board, white: Boolean, m: Move) {
         // Запоминаем взятую фигуру для столов взятых фигур.
-        if (b[m.to] != '.') (if (white) capturedByWhite else capturedByBlack).add(b[m.to])
+        val taken = capturedPiece(b, m)  // при взятии на проходе пешка стоит не на клетке хода
+        if (taken != '.') (if (white) capturedByWhite else capturedByBlack).add(taken)
         reviewSide = if (white) "Ход белых" else "Ход чёрных"
         reviewMoveText = moveText(m)
         val id = ++reviewId
@@ -1565,11 +1582,16 @@ class ChessView(context: Context) : View(context) {
 
     // ---------- Онлайн: партия ----------
 
+    // Доска с сервера: 64 клетки и слот 68 - взятие на проходе (номер клетки или '.'), переносим в слот 64.
     private fun parseBoard(a: JSONArray?): Board {
-        val b = CharArray(64) { '.' }
+        val b = CharArray(EP_SLOT + 1) { '.' }
         if (a != null) for (i in 0 until minOf(64, a.length())) {
             val s = a.optString(i, ".")
             b[i] = if (s.isEmpty()) '.' else s[0]
+        }
+        if (a != null && a.length() > 68) {
+            val ep = a.optString(68, "").toIntOrNull()
+            if (ep != null && ep in 0..63) b[EP_SLOT] = epChar(ep)
         }
         return b
     }
@@ -2148,7 +2170,7 @@ class ChessView(context: Context) : View(context) {
         text(c, rectOf(60, 120, 620, 165), "Админ-панель", 22f, text, Align.LEFT, bold = true)
         if (isAdminGameSection()) {
             text(c, rectOf(60, 170, 620, 194), "ФИГУРЫ И ПАРТИЯ", 15f, muted, Align.LEFT)
-            button(c, adminPieceButton(), "Фигура: " + ADMIN_PIECES[adminPiece], false)
+            button(c, adminPieceButton(), adminPieceLabel(), false)
             button(c, adminColorButton(), if (adminWhite) "Белая" else "Чёрная", false)
             drawAdminField(c, adminSqField(), adminSq, adminField == 1, "e4")
             button(c, adminPlaceButton(), "Выдать фигуру", false)

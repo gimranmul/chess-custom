@@ -42,8 +42,11 @@ using namespace std;
 // Клетки 0..63, дальше 4 служебные ячейки с правами на рокировку:
 // 64 - белые в сторону левого края, 65 - белые вправо, 66 - чёрные влево, 67 - чёрные вправо.
 // 'x' - право на рокировку сохранено, любой другой символ - нет.
-using Board = array<char, 68>;
+// Слот 68 - взятие на проходе: 'a'..'h' - файл поля, которое пересекла пешка после двойного хода
+// (бить им можно только на следующем ходе), '.' - такого хода нет.
+using Board = array<char, 69>;
 const int CASTLE_BASE = 64;
+const int EP_SLOT = 68;
 
 struct Move {
     int from;
@@ -159,8 +162,17 @@ Board applyMove(const Board& b, Move m) {
         nb[(m.from + m.to) / 2] = b[partnerSq];
         nb[partnerSq] = '.';
     }
+    // Взятие на проходе: пешка уходит по диагонали на пустое поле, которое пересёк вражеский двойной ход,
+    // а сама вражеская пешка снимается (она стоит на той же строке, что и ходящая пешка).
+    bool pawnType = (p == 'P' || p == 'J' || p == 'p' || p == 'j');
+    if (pawnType && m.from % 8 != m.to % 8 && b[m.to] == '.' &&
+        b[EP_SLOT] == static_cast<char>('a' + m.to % 8) && m.to / 8 == (isWhitePiece(p) ? 2 : 5))
+        nb[(m.from / 8) * 8 + m.to % 8] = '.';
     nb[m.to] = p;
     nb[m.from] = '.';
+    nb[EP_SLOT] = '.';
+    if (pawnType && std::abs(m.to - m.from) == 16)  // двойной ход пешки: открываем взятие на проходе
+        nb[EP_SLOT] = static_cast<char>('a' + m.to % 8);
     if (m.promo != 0 && (p == 'P' || p == 'p' || p == 'J' || p == 'j' || p == 'H' || p == 'h' ||
                          p == 'Y' || p == 'y' || p == 'M' || p == 'm'))
         nb[m.to] = isWhitePiece(p) ? m.promo : static_cast<char>(tolower(static_cast<unsigned char>(m.promo)));
@@ -222,6 +234,17 @@ void genPseudo(const Board& b, bool white, vector<Move>& out) {
                 char target = b[nr * 8 + nc];
                 if (target != '.' && isWhitePiece(target) != white && !isWall(target))
                     addPawnMove(out, i, nr * 8 + nc, grass);
+            }
+            // Взятие на проходе: вражеская пешка только что дошла двойным ходом до соседней клетки.
+            if (b[EP_SLOT] >= 'a' && b[EP_SLOT] <= 'h') {
+                int epCol = b[EP_SLOT] - 'a';
+                int epSq = nr * 8 + epCol;
+                if (inside(nr, epCol) && std::abs(epCol - c) == 1 && b[epSq] == '.') {
+                    char victim = b[r * 8 + epCol];
+                    char vt = static_cast<char>(toupper(static_cast<unsigned char>(victim)));
+                    if (victim != '.' && isWhitePiece(victim) != white && (vt == 'P' || vt == 'J'))
+                        out.push_back({i, epSq});
+                }
             }
         } else if (t == 'N' || t == 'G' || t == 'V' || t == 'C' || t == 'A') {  // конь (пегас, валькирия, кентавр и паладин тоже ходят как конь)
             for (int k = 0; k < 8; k++) {
@@ -700,6 +723,7 @@ wstring g_onlineMsg;          // сообщение на экранах онла
 string g_resumeGameId;        // незаконченная партия (кнопка "Продолжить")
 string g_waitRoomId;          // комната, в которую ждём соперника
 string g_gameId;              // id текущей онлайн-партии
+string g_drawOffer;           // предложение ничьи: "white"/"black" - чья сторона предложила, "" - нет
 // ----- Админ-панель: состояние (логика и отрисовка ниже, у кнопки "Админ") -----
 bool g_isAdmin = false;          // сервер подтвердил права администратора
 bool g_control = false;          // режим контроля в текущей партии (сервер)
@@ -711,7 +735,7 @@ bool g_adminWhite = true;        // цвет выдаваемой фигуры
 int g_adminResult = 0;           // итог партии: 0 - ничья, 1 - победа белых, 2 - победа чёрных
 wstring g_adminMsg;              // результат последнего действия
 wstring g_adminBans;             // список забаненных
-const char kAdminPieces[] = "KQRBNPAVCMJHGY";
+const char kAdminPieces[] = "KQRBNPAVCMJHGYW";
 size_t g_moveCount = 0;       // сколько ходов сервера уже повторено на доске
 struct RoomInfo { string id, creator, kind, color, mode, joiner; };
 vector<RoomInfo> g_rooms;     // список комнат с сервера
@@ -1239,6 +1263,16 @@ const std::map<wstring, wstring>& enText() {
         {L"Вы вышли из партии: поражение.", L"You left the game: defeat."},
         {L"Вы сдались: поражение.", L"You resigned: defeat."},
         {L"Сдаться", L"Resign"}, {L"Да", L"Yes"}, {L"Нет", L"No"},
+        {L"Предложить ничью", L"Offer draw"}, {L"Отозвать", L"Withdraw"}, {L"Принять", L"Accept"},
+        {L"Отказаться", L"Decline"}, {L"Соперник предлагает ничью.", L"The opponent offers a draw."},
+        {L"Вы предложили ничью. Ждём ответа соперника.", L"You offered a draw. Waiting for the opponent's answer."},
+        {L"Ничья по соглашению.", L"Draw by agreement."},
+        {L"Не удалось отправить предложение ничьи.", L"Could not send the draw offer."},
+        {L"Фигура: ", L"Piece: "}, {L"Король", L"King"}, {L"Ферзь", L"Queen"}, {L"Ладья", L"Rook"},
+        {L"Слон", L"Bishop"}, {L"Конь", L"Knight"}, {L"Пешка", L"Pawn"}, {L"Паладин", L"Paladin"},
+        {L"Валькирия", L"Valkyrie"}, {L"Кентавр", L"Centaur"}, {L"Командир", L"Commander"},
+        {L"Кузнечик", L"Grasshopper"}, {L"Хамелеон", L"Chameleon"}, {L"Пегас", L"Pegasus"},
+        {L"Обратная пешка", L"Reverse pawn"}, {L"Стена", L"Wall"},
         {L"Сдаться и засчитать поражение?", L"Resign and count it as a defeat?"},
         {L"Выйти из партии? Это засчитается как поражение.", L"Leave the game? It counts as a defeat."},
         {L"Не удалось открыть партию.", L"Could not open the game."}, {L"Сервер не принял ход.", L"The server did not accept the move."},
@@ -1915,6 +1949,7 @@ void paintEditor(HDC hdc, const Fonts& f) {
 // Окно подтверждения в партии: 0 - нет, 1 - выход в меню, 2 - сдача.
 int g_confirmKind = 0;
 RECT surrenderButton() { return RECT{330, BTN_Y, 470, BTN_Y + BTN_H}; }
+RECT drawOfferButton() { return RECT{186, BTN_Y, 324, BTN_Y + BTN_H}; }  // между "В меню" и "Сдаться"
 RECT confirmBox() { return RECT{60, 250, 620, 430}; }
 RECT confirmYesButton() { return RECT{150, 340, 320, 395}; }
 RECT confirmNoButton() { return RECT{360, 340, 530, 395}; }
@@ -1923,7 +1958,12 @@ void paintGame(HDC hdc, const Fonts& f) {
     drawButton(hdc, backButton(), L"В меню", false, f.button);
     if (!g_online) drawButton(hdc, newGameButton(), L"Новая игра", false, f.button);
     else {
-        if (!g_gameOver) drawButton(hdc, surrenderButton(), L"Сдаться", false, f.button);
+        if (!g_gameOver) {
+            drawButton(hdc, surrenderButton(), L"Сдаться", false, f.button);
+            const string mySide = g_playerWhite ? "white" : "black";
+            if (g_drawOffer.empty()) drawButton(hdc, drawOfferButton(), L"Предложить ничью", false, f.small);
+            else if (g_drawOffer == mySide) drawButton(hdc, drawOfferButton(), L"Отозвать", false, f.button);
+        }
         drawButton(hdc, chatButton(), L"", false, f.button);
         drawChatIcon(hdc, 610, 35);
         drawChatBadge(hdc);
@@ -2000,13 +2040,14 @@ void paintGame(HDC hdc, const Fonts& f) {
         roundRect(hdc, shadow, RGB(16, 14, 12), RGB(16, 14, 12), 18);
         roundRect(hdc, box, RGB(40, 37, 34), RGB(40, 37, 34), 18);
         RECT msg{box.left + 20, box.top + 20, box.right - 20, box.top + 85};
-        const wchar_t* text = g_confirmKind == 1
-            ? L"Выйти из партии? Это засчитается как поражение."
+        const wchar_t* text = g_confirmKind == 1 ? L"Выйти из партии? Это засчитается как поражение."
+            : g_confirmKind == 3 ? L"Соперник предлагает ничью."
             : L"Сдаться и засчитать поражение?";
         drawText(hdc, msg, text, f.status, RGB(255, 255, 255),
                  DT_CENTER | DT_VCENTER | DT_WORDBREAK);
-        drawButton(hdc, confirmYesButton(), L"Да", true, f.button);
-        drawButton(hdc, confirmNoButton(), L"Нет", false, f.button);
+        const bool offer = g_confirmKind == 3;
+        drawButton(hdc, confirmYesButton(), offer ? L"Принять" : L"Да", true, f.button);
+        drawButton(hdc, confirmNoButton(), offer ? L"Отказаться" : L"Нет", false, f.button);
     }
 }
 
@@ -2374,6 +2415,7 @@ struct OnlineView {  // состояние партии, как его отда�
     int lastFrom = -1, lastTo = -1, checkSq = -1;
     string you, winner, reason;
     bool control = false;  // режим контроля (админ может ходить вражескими фигурами)
+    string drawOffer;      // предложение ничьи: "white" / "black" - чья сторона предложила, "" - нет
     vector<string> moves;
 };
 
@@ -2608,6 +2650,14 @@ OnlineView parseView(const string& body) {
     v.reason = jsonString(body, "reason");
     v.moves = jsonStringArray(body, "moves");
     v.control = jsonBool(body, "control");
+    v.drawOffer = jsonString(body, "drawOffer");
+    // Взятие на проходе сервер не передаёт: выводим его из последнего хода (двойной ход пешки).
+    v.board[EP_SLOT] = '.';
+    if (v.lastFrom >= 0 && v.lastTo >= 0 && std::abs(v.lastTo - v.lastFrom) == 16) {
+        char moved = v.board[v.lastTo];
+        if (moved == 'P' || moved == 'p' || moved == 'J' || moved == 'j')
+            v.board[EP_SLOT] = static_cast<char>('a' + v.lastTo % 8);
+    }
     return v;
 }
 
@@ -2621,7 +2671,12 @@ wstring onlineStatusText(const OnlineView& v) {
                                                           : L"Вы вышли из партии: поражение.";
         if (v.reason == "stalemate") return L"Пат! Ничья.";
         if (v.reason == "repetition") return L"Ничья: троекратное повторение позиции.";
+        if (v.reason == "agreement") return L"Ничья по соглашению.";
         return L"Ничья: недостаточно фигур для мата.";
+    }
+    if (!v.drawOffer.empty()) {
+        if (v.drawOffer == side) return L"Вы предложили ничью. Ждём ответа соперника.";
+        return L"Соперник предлагает ничью.";
     }
     bool mine = v.whiteToMove == g_playerWhite;
     if (mine) return v.checkSq >= 0 ? L"Ваш ход. Шах!" : L"Ваш ход.";
@@ -2655,6 +2710,12 @@ void syncOnline(HWND hwnd, const OnlineView& v) {
     g_checkSq = v.checkSq;
     g_control = v.control;
     g_gameOver = v.over;
+    g_drawOffer = v.drawOffer;
+    // Соперник предложил ничью - открываем окно "Принять / Отказаться" (не перебивая другие окна).
+    const string mySide = g_playerWhite ? "white" : "black";
+    bool opponentOffer = !v.over && !v.drawOffer.empty() && v.drawOffer != mySide;
+    if (opponentOffer && g_confirmKind == 0) g_confirmKind = 3;
+    if (g_confirmKind == 3 && !opponentOffer) g_confirmKind = 0;
     // Выбор фигуры сбрасываем только когда ходы действительно изменились.
     // Иначе каждый опрос сервера (раз в 2.5 с) сбивал бы выбранную фигуру и выбор превращения.
     if (v.moves.size() != before) {
@@ -2723,6 +2784,15 @@ void resignOnline() {
     if (!g_online || g_gameOver || g_gameId.empty() || g_token.empty()) return;
     httpCall(L"POST", "/api/games/" + g_gameId + "/resign", g_token, "");
     g_gameOver = true;
+}
+
+// Ничья по соглашению: action - "offer" (предложить), "accept" (принять), "decline" (отказаться или отозвать).
+void sendDrawAction(HWND hwnd, const char* action) {
+    if (!g_online || g_gameOver || g_gameId.empty() || g_token.empty()) return;
+    HttpReply r = httpCall(L"POST", "/api/games/" + g_gameId + "/draw/" + action, g_token, "");
+    if (expired(r)) return;
+    if (r.status == 200) syncOnline(hwnd, parseView(r.body));
+    else g_status = errorText(r, L"Не удалось отправить предложение ничьи.");
 }
 
 void leaveOnlineGame(HWND hwnd) {
@@ -2821,6 +2891,37 @@ RECT adminNickField() { return RECT{60, 200, 620, 246}; }
 RECT adminBanButton() { return RECT{60, 262, 320, 308}; }
 RECT adminUnbanButton() { return RECT{360, 262, 620, 308}; }
 RECT adminPieceButton() { return RECT{60, 200, 300, 246}; }
+
+// Название фигуры для админ-панели (подпись рядом с буквой). Тексты переводятся через trs().
+const wchar_t* adminPieceName(char letter) {
+    switch (toupper(static_cast<unsigned char>(letter))) {
+        case 'K': return L"Король";
+        case 'Q': return L"Ферзь";
+        case 'R': return L"Ладья";
+        case 'B': return L"Слон";
+        case 'N': return L"Конь";
+        case 'P': return L"Пешка";
+        case 'A': return L"Паладин";
+        case 'V': return L"Валькирия";
+        case 'C': return L"Кентавр";
+        case 'M': return L"Командир";
+        case 'J': return L"Кузнечик";
+        case 'H': return L"Хамелеон";
+        case 'G': return L"Пегас";
+        case 'Y': return L"Обратная пешка";
+        case 'W': return L"Стена";
+    }
+    return L"";
+}
+
+// Длинная подпись не должна вылезать из кнопки: если по ширине не влезает, берём мелкий шрифт.
+HFONT adminLabelFont(HDC hdc, const wstring& text, const Fonts& f) {
+    SIZE sz{};
+    HGDIOBJ old = SelectObject(hdc, f.button);
+    GetTextExtentPoint32W(hdc, text.c_str(), static_cast<int>(text.size()), &sz);
+    SelectObject(hdc, old);
+    return sz.cx <= 220 ? f.button : f.small;
+}
 RECT adminColorButton() { return RECT{320, 200, 470, 246}; }
 RECT adminSqField() { return RECT{490, 200, 620, 246}; }
 RECT adminPlaceButton() { return RECT{60, 262, 320, 308}; }
@@ -2963,8 +3064,9 @@ void drawAdminOverlay(HDC hdc, const Fonts& f) {
     drawText(hdc, RECT{60, 120, 620, 165}, L"Админ-панель", f.label, text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (isAdminGameSection()) {
         drawText(hdc, RECT{60, 170, 620, 194}, L"ФИГУРЫ И ПАРТИЯ", f.small, muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        wstring piece = L"Фигура: " + wstring(1, static_cast<wchar_t>(kAdminPieces[g_adminPiece]));
-        drawButton(hdc, adminPieceButton(), piece.c_str(), false, f.button);
+        const char pc = kAdminPieces[g_adminPiece];
+        wstring piece = trs(L"Фигура: ") + trs(adminPieceName(pc)) + L" (" + static_cast<wchar_t>(pc) + L")";
+        drawButton(hdc, adminPieceButton(), piece.c_str(), false, adminLabelFont(hdc, piece, f));
         drawButton(hdc, adminColorButton(), g_adminWhite ? L"Белая" : L"Чёрная", false, f.button);
         drawAdminField(hdc, adminSqField(), g_adminSq, g_adminField == 1, f.button, L"e4");
         drawButton(hdc, adminPlaceButton(), L"Выдать фигуру", false, f.button);
@@ -3777,11 +3879,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             if (kind == 1) {
                                 KillTimer(hwnd, BOT_TIMER_ID);
                                 leaveOnlineGame(hwnd);  // сдача и возврат в меню онлайна
+                            } else if (kind == 3) {
+                                sendDrawAction(hwnd, "accept");  // соперник предложил ничью - принимаем
                             } else {
                                 resignOnline();
                                 g_status = L"Вы сдались: поражение.";
                             }
                         } else if (hit(confirmNoButton(), pt)) {
+                            if (g_confirmKind == 3) sendDrawAction(hwnd, "decline");  // отказываемся от ничьи
                             g_confirmKind = 0;
                         }
                     } else if (g_promoPending) {
@@ -3796,6 +3901,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         }
                     } else if (g_online && !g_gameOver && hit(surrenderButton(), pt)) {
                         g_confirmKind = 2;
+                    } else if (g_online && !g_gameOver && hit(drawOfferButton(), pt) &&
+                               (g_drawOffer.empty() || g_drawOffer == (g_playerWhite ? "white" : "black"))) {
+                        sendDrawAction(hwnd, g_drawOffer.empty() ? "offer" : "decline");  // предложить или отозвать
                     } else if (g_online && hit(chatButton(), pt)) {
                         openChat(hwnd);
                     } else if (!g_online && hit(newGameButton(), pt)) {

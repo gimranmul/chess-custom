@@ -9,6 +9,11 @@ object I18n {
     var english = false
 
     private val dict: Map<String, String> = mapOf(
+        // Названия фигур в админ-панели
+        "Король" to "King", "Ферзь" to "Queen", "Ладья" to "Rook", "Слон" to "Bishop", "Конь" to "Knight",
+        "Пешка" to "Pawn", "Паладин" to "Paladin", "Валькирия" to "Valkyrie", "Кентавр" to "Centaur",
+        "Командир" to "Commander", "Кузнечик" to "Grasshopper", "Хамелеон" to "Chameleon", "Пегас" to "Pegasus",
+        "Обратная пешка" to "Reverse pawn", "Стена" to "Wall",
         // Фигуры и оценки ходов
         "Учебный" to "Book", "Бриллиантовый" to "Brilliant", "Отличный" to "Great",
         "Превосходный" to "Best", "Хороший" to "Good", "Неточность" to "Inaccuracy",

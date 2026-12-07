@@ -5,6 +5,13 @@ package com.gimranmul.chess
 
 typealias Board = CharArray
 
+// Слот 64 доски - взятие на проходе: клетка, которую пешка перескочила последним ходом, или '.'.
+// Хранится как символ с кодом 0x100 + индекс клетки, чтобы не спутать с '.' (код 46).
+const val EP_SLOT = 64
+const val EP_BASE = 0x100
+fun epSquare(b: Board): Int = if (b[EP_SLOT] == '.') -1 else b[EP_SLOT].code - EP_BASE
+fun epChar(sq: Int): Char = if (sq < 0) '.' else (EP_BASE + sq).toChar()
+
 // promo: превращение ('Q', 'R', 'B', 'N' или '\u0000' - без превращения).
 data class Move(val from: Int, val to: Int, val promo: Char = '\u0000')
 
@@ -65,20 +72,36 @@ fun victimValue(p: Char): Int = if (p == '.') 0 else pieceValue(p.uppercaseChar(
 fun startBoard(): Board {
     val rows = arrayOf("rnbqkbnr", "pppppppp", "........", "........",
                        "........", "........", "PPPPPPPP", "RNBQKBNR")
-    val b = CharArray(64)
+    val b = CharArray(EP_SLOT + 1) { '.' }
     for (r in 0 until 8) for (c in 0 until 8) b[r * 8 + c] = rows[r][c]
     return b
 }
 
-fun emptyBoard(): Board = CharArray(64) { '.' }
+fun emptyBoard(): Board = CharArray(EP_SLOT + 1) { '.' }
+
+// Взятие на проходе: пешка (P/J) бьёт по диагонали на пустую клетку, которую пешка противника
+// перескочила последним ходом; сама пешка противника стоит рядом (в той же строке, что ходящая пешка).
+fun isEpCapture(b: Board, m: Move): Boolean {
+    val t = b[m.from].uppercaseChar()
+    if (t != 'P' && t != 'J') return false
+    if (m.from % 8 == m.to % 8) return false
+    return b[m.to] == '.' && m.to == epSquare(b)
+}
+
+// Фигура, которую забирает ход (для взятия на проходе - пешка рядом, а не на клетке назначения).
+fun capturedPiece(b: Board, m: Move): Char =
+    if (isEpCapture(b, m)) b[(m.from / 8) * 8 + m.to % 8] else b[m.to]
 
 // Выполнить ход (без проверки легальности).
 // Пешка, дошедшая до края, становится ферзём; для остальных превращение задаёт m.promo.
 fun applyMove(b: Board, m: Move): Board {
     val nb = b.copyOf()
     val p = b[m.from]
+    if (isEpCapture(b, m)) nb[(m.from / 8) * 8 + m.to % 8] = '.'  // убираем пешку, которую побили на проходе
     nb[m.to] = p
     nb[m.from] = '.'
+    // Пешка сделала ход на две клетки: следующим ходом противник может побить её на проходе.
+    nb[EP_SLOT] = if ((p == 'P' || p == 'p') && Math.abs(m.to - m.from) == 16) epChar((m.from + m.to) / 2) else '.'
     val promotable = when (p.uppercaseChar()) {
         'P', 'J', 'H', 'Y', 'M' -> true
         else -> false
@@ -141,8 +164,12 @@ fun genPseudo(b: Board, white: Boolean, out: MutableList<Move>) {
                 val nc = c + dc
                 if (!inside(nr, nc)) continue
                 val target = b[nr * 8 + nc]
-                if (target != '.' && isWhitePiece(target) != white && !isWall(target))
+                if (target != '.' && isWhitePiece(target) != white && !isWall(target)) {
                     addPawnMove(out, i, nr * 8 + nc, grass)
+                } else if (target == '.' && nr * 8 + nc == epSquare(b) && b[r * 8 + nc] == (if (white) 'p' else 'P')) {
+                    // Взятие на проходе: пешка противника только что прошла две клетки рядом с нами.
+                    out.add(Move(i, nr * 8 + nc))
+                }
             }
         } else if (t == 'N' || t == 'G' || t == 'V' || t == 'C' || t == 'A') {
             // Конь; пегас, валькирия, кентавр и паладин тоже ходят как конь.
@@ -350,7 +377,7 @@ fun evaluate(b: Board): Int {
 
 // Сначала пробуем взятия самых дорогих фигур (помогает альфа-бета отсечению).
 fun orderMoves(b: Board, moves: List<Move>): List<Move> =
-    moves.sortedByDescending { victimValue(b[it.to]) }
+    moves.sortedByDescending { victimValue(capturedPiece(b, it)) }
 
 // Поиск взятий на листьях перебора (борьба с "эффектом горизонта").
 // Возвращает оценку с точки зрения стороны, которая ходит (как и negamax).
@@ -360,7 +387,7 @@ fun qsearch(b: Board, white: Boolean, alpha0: Int, beta: Int): Int {
     var best = if (white) stand else -stand  // "стоять на месте": не брать ничего
     if (best >= beta) return best
     if (best > alpha) alpha = best
-    val caps = orderMoves(b, legalMoves(b, white).filter { b[it.to] != '.' })
+    val caps = orderMoves(b, legalMoves(b, white).filter { b[it.to] != '.' || isEpCapture(b, it) })
     for (m in caps) {
         val score = -qsearch(applyMove(b, m), !white, -beta, -alpha)
         if (score > best) best = score
@@ -495,7 +522,7 @@ fun reviewMove(b: Board, white: Boolean, m: Move): Grade {
     val after = applyMove(b, m)
     val attacked = legalMoves(after, !white).any { it.to == m.to }
     val moved = pieceValue(b[m.from].uppercaseChar())
-    val sacrifice = attacked && moved >= victimValue(b[m.to]) + 300
+    val sacrifice = attacked && moved >= victimValue(capturedPiece(b, m)) + 300
     // Как в chess.com: жертва не считается, если позиция и так полностью выиграна.
     var before = evaluate(b)
     if (!white) before = -before
